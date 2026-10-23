@@ -284,10 +284,18 @@ ${RENV}
 echo "FREE_MB=\$(df --output=avail -m "${REMOTE_WS%/*}" 2>/dev/null | tail -1 | tr -d ' ')"
 echo "HAL=\$(pgrep -c -f aima-hal_sensor-app-main 2>/dev/null || echo 0)"
 
+# A pass can come back PARTIAL, not only empty: on 2026-10-23 one list lacked the cloud topic
+# while the topic-info probe below saw its publisher. Merge passes until every core topic is in.
+# (No backquotes in this heredoc's comments: it is unquoted, they would run on the laptop.)
 MAP=""
-for attempt in 1 2 3; do
-  MAP=\$(timeout 40 ros2 topic list -t --no-daemon 2>/dev/null | clean)
-  [ -n "\$MAP" ] && break
+for attempt in 1 2 3 4; do
+  MAP=\$( { printf '%s\n' "\$MAP"; timeout 40 ros2 topic list -t --no-daemon 2>/dev/null | clean; } \
+        | sed '/^\$/d' | sort -u)
+  miss=0
+  for c in ${CORE_TOPICS[*]}; do
+    printf '%s\n' "\$MAP" | awk -v T="\$c" '\$1==T{f=1} END{exit !f}' || miss=1
+  done
+  [ "\$miss" = 0 ] && break
   sleep 3
 done
 
