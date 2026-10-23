@@ -3509,6 +3509,27 @@ Bag `data/bags/follow_c_09`, log `results/stagec/follow_20261023_151422_212967.*
 - **Clean.** The map<-odometry correction stayed within +-2 deg. Point-LIO vs leg odometry
   within 5 deg per segment. 0 rejections, no stick input, no loop stall.
 
+**C9 (2026-10-23): C6 again, banner removed: COMPLETED, "very good".**
+`go --from home c1 home --align-final`, bag `data/bags/follow_c_10`, log
+`results/stagec/follow_20261023_153248_228080.*`.
+- **Legs.** c1 0.04 m. home-approach 0.24 m off (0.22 right). The 120 deg turn there, then
+  1.07 m straight in. It arrived within the align cut-off, so no final turn.
+- **Home vs tape:**
+
+  | | behind | sideways | heading |
+  |---|---|---|---|
+  | map (arrow frame) | 0.12 m | 0.15 m left | 7.1 deg clockwise |
+  | operator | right foot 8 cm, left foot 6 cm | not given | 5-10 deg clockwise |
+  | C5 (v2, no approach), tape | ~0.30 m | ~0.30 m left | ~15 deg clockwise |
+
+- **The localizer still wobbles facing the glass wall behind home**, banner or not. The
+  map<-odometry yaw correction went -6.1 (21 s) -> **-16.3 (23 s)** -> -2.4 deg (26 s), while
+  Point-LIO and leg odometry agreed within 2 deg. It recovered before the approach point:
+  -3.4..-8 deg afterwards. 0 rejections.
+  - Milder than C6 (no snap over 15 deg), but the same place.
+  - HYPOTHESIS: the glass, whose map "wall" is whatever stood behind it.
+- No stick input, no loop stall; the two 4 s gaps are the stand-and-measure pauses.
+
 **Recorder: "required topic ... is not published" right after "point cloud publisher
 present" (2026-10-23, fixed).** The preflight retried `ros2 topic list` only when it came back
 EMPTY. One pass came back PARTIAL (no cloud topic), while the separate `topic info` probe saw

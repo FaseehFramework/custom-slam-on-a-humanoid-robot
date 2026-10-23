@@ -306,7 +306,9 @@ spot ... exact". Added 2026-10-23. The first measured check of follower v3 again
 
 ## 12. C9: C6 again (home -> c1 -> home, approach behind home), banner removed
 
-Added 2026-10-23. C6 failed because a banner on the glass wall behind home was not in the map
+**Done 2026-10-23 (`follow_c_10`): COMPLETED, "very good".** Feet 6-8 cm behind the home tape,
+5-10 deg clockwise (C5 without the approach: 30 cm behind, 30 cm left, 15 deg). Added 2026-10-23.
+C6 failed because a banner on the glass wall behind home was not in the map
 (README "C6 cause"). It is gone now. This repeats C6 for the tape check at home. The space
 1 m behind the home tape is clear (operator).
 
