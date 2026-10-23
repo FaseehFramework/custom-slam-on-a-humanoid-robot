@@ -201,10 +201,142 @@ Every new try needs a NEW recording name (`follow_c_04` and `follow_c_05` are ta
 
 Paste the terminal and the measurements to me.
 
-## 9. Stop and collect
+## 9. C6: the C5 round trip again, follower v3 (approach point + later align cut-off)
+
+**Run 2026-10-23 (`follow_c_07`): ABORTED at the approach point by the follower's pose-jump
+stop.** The localizer's map heading drifted ~17 deg on the walk back past home, then snapped
+back during the turn (README "C6"). Do not repeat this route until the localizer drift
+facing back past home is understood. Added 2026-10-23. Same route as C5, so the tape numbers
+compare directly: C5 ended 0.30 m
+behind, 0.30 m left, ~15 deg clockwise. You confirmed the space 1 m behind the home tape is
+clear.
+
+1. Robot on the home tape, still, facing the arrow:
+   ```bash
+   ./tools/live_slam.sh --start --record follow_c_07 --localize map01
+   ./tools/live_slam.sh --status      # after ~15 s: TRACKING, and the recording running
+   ```
+2. ```bash
+   ./tools/follow.sh plan --from home c1 home --align-final
+   ```
+   Three legs: `c1`, `home-approach` (~3.9 m), `home` (1.00 m), then "arrives about in
+   line". `preflight: OK`. **Paste it and wait for my go-ahead.**
+3. Hands on the controller:
+   ```bash
+   ./tools/follow.sh go --from home c1 home --align-final
+   ```
+
+**What should happen:**
+1. Leg 1 as before: to c1, stop, stand ~4 s.
+2. Leg 2: it turns ~170 deg at c1 and walks back, **passing ~0.6 m beside the home tape (the
+   tape on its left), to a point ~1 m behind the home tape.** It stops there and stands ~4 s. It may
+   wander up to ~0.6 m off the line early in the leg.
+3. Leg 3: it turns ~145 deg at that point, to face the arrow's direction, then walks ~1 m
+   straight in and stops on or near the tape.
+4. At most a small final turn. `[result] COMPLETED`, three `ARRIVED` lines.
+
+**Then, BEFORE you move the robot, measure** as for C5: each foot against its tape mark (cm
+forward/back, left/right) and the angle of the feet against the arrow (which side).
+
+## 10. C7: home -> c1 with the approach point, facing into the office the whole way
+
+Added 2026-10-23 after C6. Tests follower v3 (approach point + 15 deg align cut-off) where
+localisation has been good, and gives the first tape check of both at the c1 arrow. Operator:
+the space between home and c1 (more than 1 m short of the c1 tape) is clear.
+
+1. Robot on the home tape, still, facing the arrow:
+   ```bash
+   ./tools/live_slam.sh --start --record follow_c_08 --localize map01
+   ./tools/live_slam.sh --status      # after ~15 s: TRACKING, and the recording running
+   ```
+2. ```bash
+   ./tools/follow.sh plan --from home c1 --align-final
+   ```
+   Two legs: `c1-approach` (~2.3 m), `c1` (1.00 m), then "arrives about in line".
+   `preflight: OK`. **Paste it and wait for my go-ahead.**
+3. Hands on the controller:
+   ```bash
+   ./tools/follow.sh go --from home c1 --align-final
+   ```
+
+**What should happen:**
+1. It turns ~60 deg left and walks ~2.3 m to a point 1 m short of the c1 tape, on the home side.
+   It stops and stands ~4 s.
+2. It turns ~45 deg right, to face along the c1 arrow, then walks ~1 m straight onto the tape.
+3. At most a small final turn. `[result] COMPLETED`, two `ARRIVED` lines.
+
+**Then, BEFORE you move the robot, measure at c1:** each foot against its tape mark (cm
+forward/back, left/right) and the angle of the feet against the c1 arrow (which side).
+
+**Done 2026-10-23 (`follow_c_08`): COMPLETED.** c1 0.15 m and 9 deg off by the map; the c1 tape
+was gone, so there was no tape check.
+
+## 11. C8: a new taped waypoint t1, then home -> t1 with the approach, measured
+
+**Done 2026-10-23 (`follow_c_09`): COMPLETED.** t1 0.14 m / 7 deg by the map; operator: "right on
+spot ... exact". Added 2026-10-23. The first measured check of follower v3 against tape.
+
+**Choosing t1 (operator):**
+- Into the office (facing away from home), 2.5-4 m from home, on a clear floor.
+- Its arrow pointing ~60-90 deg away from the direction home -> t1, so the approach point
+  matters.
+- **Clear floor 1 m behind t1 along its arrow** (the approach point), and between there and
+  home.
+- Tape both feet + an arrow, as for home.
+
+1. Live SLAM running and TRACKING (start it on the home tape if it is not). Drive the robot onto
+   the t1 tape, feet on the marks, facing the arrow, still for 3 s:
+   ```bash
+   ./tools/follow.sh mark t1
+   ```
+2. Drive back onto the home tape, facing the arrow. Restart with a recording:
+   ```bash
+   ./tools/live_slam.sh --stop
+   ./tools/live_slam.sh --start --record follow_c_09 --localize map01
+   ./tools/live_slam.sh --status
+   ./tools/follow.sh plan --from home t1 --align-final
+   ```
+   **Paste the status and the plan, and wait for my go-ahead.**
+3. Hands on the controller:
+   ```bash
+   ./tools/follow.sh go --from home t1 --align-final
+   ```
+4. **Before you move the robot:** each foot against its t1 tape mark (cm forward/back,
+   left/right) and the angle of the feet against the t1 arrow (which side).
+
+## 12. C9: C6 again (home -> c1 -> home, approach behind home), banner removed
+
+Added 2026-10-23. C6 failed because a banner on the glass wall behind home was not in the map
+(README "C6 cause"). It is gone now. This repeats C6 for the tape check at home. The space
+1 m behind the home tape is clear (operator).
+
+1. Robot on the home tape, still, facing the arrow. If live SLAM is still running from C8,
+   stop it first:
+   ```bash
+   ./tools/live_slam.sh --stop
+   ./tools/live_slam.sh --start --record follow_c_10 --localize map01
+   ./tools/live_slam.sh --status
+   ./tools/follow.sh plan --from home c1 home --align-final
+   ```
+   Three legs: `c1`, `home-approach` (~3.9 m), `home` (1.00 m). **Paste the status and the plan,
+   and wait for my go-ahead.**
+2. Hands on the controller:
+   ```bash
+   ./tools/follow.sh go --from home c1 home --align-final
+   ```
+
+**What should happen:** as C6, section 9. It goes to c1, turns ~170 deg, walks back passing
+~0.6 m beside the home tape (tape on its left) to a point ~1 m behind it, stands, turns ~145 deg,
+walks ~1 m onto the tape. At most a small final turn. If it stops with `pose jumped`, that is
+the localisation guard again: paste it, nothing else is needed.
+
+**Then, BEFORE you move the robot:** each foot against its home tape mark (cm forward/back,
+left/right) and the angle of the feet against the arrow (which side).
+
+## 13. Stop and collect
 
 ```bash
-./record_walk.sh --fetch follow_c_06      # the name you recorded under
+./record_walk.sh --fetch follow_c_10      # the name you recorded under
 ./tools/live_slam.sh --stop
 ```
 
