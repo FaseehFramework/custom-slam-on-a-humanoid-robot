@@ -157,10 +157,54 @@ fixed.
 **Then tell me** where it stopped at c1 (cm against the tape) and how it faced at the door,
 and paste the terminal.
 
-## 8. Stop and collect
+## 8. C5: round trip home -> c1 -> home, align on the home arrow
+
+**Done 2026-10-23** (rerun `follow_c_06`: COMPLETED; home 0.30 m behind / 0.30 m left / ~15 deg
+clockwise by tape, matching the map; README "Stage C with follower v2"). Added 2026-10-23
+after C4. Tests the return leg with C2's big turn (completed this time, in
+open space) and gives the first **physical** check of the stop and of the final align: the
+home tape has an arrow.
+
+**First attempt (follow_c_04) was interrupted by hand** when someone walked in front. If that
+happens again: **flick a stick, do not pull the robot.** The follower cannot see hands; it kept
+commanding the turn for 6 s while the robot was held. The stick stops the run at once.
+Every new try needs a NEW recording name (`follow_c_04` and `follow_c_05` are taken).
+
+1. Robot on the home tape, still, facing the arrow:
+   ```bash
+   ./tools/live_slam.sh --start --record follow_c_06 --localize map01
+   ./tools/live_slam.sh --status      # after ~15 s: TRACKING, and the recording running
+   ```
+   **Paste the status to me.**
+2. ```bash
+   ./tools/follow.sh plan --from home c1 home
+   ```
+   Two legs, `preflight: OK`. **Paste it and wait for my go-ahead.**
+3. Hands on the controller:
+   ```bash
+   ./tools/follow.sh go --from home c1 home --align-final
+   ```
+
+**What should happen:**
+1. Leg 1 as C1/C4: turn ~50 deg left, walk, stop near the c1 tape, stand ~4 s.
+2. **At c1 it turns about 170-180 deg in place.** Near 180 deg it may pick either direction;
+   once it starts, it keeps that direction.
+3. It walks back. **It may wander up to ~0.6 m off the line in the first 2 s** (C2). Open
+   space, so that is expected; flick a stick only if it heads for something.
+4. About 0.35 m before home it stops walking and **turns left in place, ~130 deg**, toward the
+   arrow. Expect it to stop 10-25 deg short of the arrow (the turn stops early by design).
+5. `[result] COMPLETED`, two `ARRIVED` lines, `after the stop: stopped`.
+
+**Then, BEFORE you move the robot, measure at home:**
+- each foot against its tape mark: cm forward/back and left/right;
+- the angle between the robot's feet and the arrow, and which way (left/right of it).
+
+Paste the terminal and the measurements to me.
+
+## 9. Stop and collect
 
 ```bash
-./record_walk.sh --fetch follow_c_03      # the name you recorded under
+./record_walk.sh --fetch follow_c_06      # the name you recorded under
 ./tools/live_slam.sh --stop
 ```
 
