@@ -3283,6 +3283,75 @@ C4 c1 +27, C4 door -24). The along-track error is small (-0.03 to -0.09 m), so t
 trigger fits. **The sideways error (0.09-0.21 m) is now the main error.** All 4 arrivals are
 within 0.22 m by the map.
 
+**C5 attempt (2026-10-23): interrupted by hand, ABORTED in the final align.**
+`go --from home c1 home --align-final`, bag `data/bags/follow_c_04`, log
+`results/stagec/follow_20261023_105052_12806.*`. The operator **physically pulled the robot
+away because someone walked in front**; no stick input (`rc` all zero). So this is not a clean
+read. When exactly the operator held it is not yet confirmed.
+- **Leg 1** as before: c1 0.16 m (0.02 short, 0.15 right).
+- **The turn at c1 went LEFT, +153 deg**, although `plan` said "179 deg right": `plan` assumes
+  the robot reaches c1 facing along leg 1, but it arrived at 52 deg. The turn stopped 24 deg
+  short. The robot's legs stepped normally (knees 8-30 deg per 0.5 s).
+- **Leg 2, all with no stick input.** Operator: "i did it during the way home after c1. i just
+  nudged it to the left"; the 19.25 s yaw "could have been me". So these three are most
+  likely the nudge. Operator: **nobody touched it during the turn at home.**
+  - 19.25-19.5 s: heading -149 -> -117 deg in 0.25 s with straight steering, legs stepping
+    normally. Leg odometry agrees. It caused a re-turn 0.70 m from home.
+  - 21.0-21.5 s: heading -153 -> -167 deg with almost no leg motion (knees <= 2.3 deg).
+  - 21.55-21.8 s: the turning centre moved 0.25 m sideways in 0.25 s.
+- **Final align (+172 deg, left):** heading -173 -> -96 deg from 22.9 to 25.2 s, with little
+  knee motion (<= 1.7 deg per 0.5 s).
+  - **Correction:** this was first read here as "not the robot's own steps, so turned by hand".
+    Wrong: the rerun's align (nobody near it) also turned ~20 deg per 0.25 s with knee motion
+    <= 2 deg. mc's in-place turn can rotate with little knee motion.
+- **Then the robot stood still for 6 s with a turn command active: UNEXPLAINED.** 25.2-31 s:
+  heading and position constant, mode `LOCOMOTION_DEFAULT`, our +0.6 arriving at 20 Hz with no
+  gap (so mc did not expire it), no `Set new input`, and **mc logged nothing at all** in the
+  window (its last timing warnings were 6 s earlier).
+  - Not stale data: the joint stream ran at 500 Hz with advancing stamps, and 1-4 of the 12
+    leg joints changed per 0.25 s, as when standing still normally.
+  - The legs moved the moment our zeros arrived (31.0 s). mc auto-stood at 10:51:25.8.
+  - The follower's `aligning: no rotation for 6 s` stop ended it: zeros, `stopped`.
+  - **1 of 14 in-place turns** since follower v2 (C1 1, C2 1, C3 2, C4 3, C5 try 4, rerun 3).
+    It followed the operator's nudges; whether they matter is unknown.
+- **Lesson:** the follower cannot see a hand on the robot. **Only the stick cancels a run at
+  once** (the follower sends zeros and never resumes).
+
+**C5 rerun (2026-10-23): COMPLETED, and the map agrees with the tape.**
+`go --from home c1 home --align-final`, bag `data/bags/follow_c_06`, log
+`results/stagec/follow_20261023_111647_42963.*`. No stick input, no command gaps.
+- **c1: 0.04 m** (0.04 short, 0.01 right). The turn at c1 went left (+176 deg planned).
+- **Home, after the align, in the home arrow's frame:**
+
+  | | behind | left | heading |
+  |---|---|---|---|
+  | map (follower's own report) | 0.29 m | 0.32 m | 23.5 deg clockwise |
+  | operator, tape and arrow | ~0.30 m | ~0.30 m | ~15 deg clockwise |
+
+  **First physical check of a whole route: position agrees to a few cm.** Heading differs by
+  ~8 deg, the size of the known chest-vs-feet / hand-placement gap (9 deg between two
+  placements on the c1 tape).
+- **The align, not the walk, caused most of the 0.44 m.** The walk ended 0.31 m from home. The
+  in-place turn of ~105 deg then moved the turning centre ~0.4 m (0.59 m from home when the
+  command stopped), and settling left it at 0.44 m. C4's 38 deg align moved it ~0.2 m sideways.
+  **In-place turns are not in place.**
+- **The align stops too early:** command off with 33 deg to go (lead = rate x 0.7 s at ~0.8
+  rad/s), then 10 deg carry-on: 23.5 deg short. C4: 25 deg to go, 16 deg carry-on, 8 deg short.
+  The early stop was chosen for TURN (an overshoot there re-turns and oscillates); an align
+  overshoot has no such cost.
+
+**Recorder: "required topic ... is not published" right after "point cloud publisher
+present" (2026-10-23, fixed).** The preflight retried `ros2 topic list` only when it came back
+EMPTY. One pass came back PARTIAL (no cloud topic), while the separate `topic info` probe saw
+the publisher. Each pass does its own DDS discovery (DO NOT #11). Now it merges up to 4
+passes until every core topic is present.
+- Tested with a fake `ros2` (partial, then full: stops at pass 2; always partial: 4 passes,
+  then the error) and on soc1 (149 topics, all core, 1 pass).
+- A first version had backquotes in a comment inside the unquoted heredoc. They would have
+  run `topic info` on the laptop; rendering the heredoc caught it.
+- The failed start also stops live SLAM, by design. A name that was already fetched gives
+  "already exists": `follow_c_05` (56 s from 10:56:31, no follower run) is kept.
+
 # What to record next
 
 The limitation is **geometry, not duration**. More minutes in the same room gives the
