@@ -3339,6 +3339,175 @@ read. When exactly the operator held it is not yet confirmed.
   rad/s), then 10 deg carry-on: 23.5 deg short. C4: 25 deg to go, 16 deg carry-on, 8 deg short.
   The early stop was chosen for TURN (an overshoot there re-turns and oscillates); an align
   overshoot has no such cost.
+- **Why the align ends short, from the raw (unfiltered) map heading:** when the command stopped,
+  the raw chest heading was already ~21-24 deg ahead of the follower's 0.6 s filtered heading.
+  The chest then swung BACK 7-12 deg as the robot settled (C5 rerun: raw -19 -> -31 deg; C4:
+  34 -> ~20-27 deg). So the filtered heading moved only 10-16 deg after the stop.
+
+## Follower v3 (2026-10-23): approach point + align cut-off (operator approved both)
+
+**Approach point.** With `--align-final`, the route gets `<name>-approach`, 1.0 m behind the
+last waypoint along its saved heading (`follower_core.with_approach`). The robot stops there,
+turns (from standing), and walks the last metre straight in, so it arrives already facing
+about the right way and the align stays small.
+- **Skipped** when the final leg already runs within 20 deg of the saved heading, or when the
+  robot is already at the waypoint (it then aligns on the spot).
+- **The extra leg** goes through preflight's 10 m check and is shown by
+  `plan --align-final`. For C5, the leg c1 -> home-approach passes ~0.57 m from home.
+- **The operator confirmed** the space 1 m behind the home tape is clear (2026-10-23). Every
+  other waypoint needs the same check before `--align-final` is used on it.
+- `plan --from home c1 home --align-final`:
+  `c1 3.10 m (turn 44 left)`, `home-approach 3.88 m (171 left)`, `home 1.00 m (145 left)`, then
+  "arrives about in line".
+
+**Align cut-off: a fixed 15 deg** (`align_stop_deg`) instead of TURN's
+max(15 deg, rate x 0.7 s). From the two real aligns that should end about -1..+6 deg short.
+The TURN cut-off is unchanged.
+
+**Tests.**
+- **Simulator:** gained `turn_drift`, metres moved per radian of in-place turning, sideways (C5
+  measured ~0.2 m/rad). New scenarios:
+  - C5 round trip + align, with no drift and with 0.25 m/rad to either side: true end 0.03-0.11
+    m, heading within 15 deg;
+  - final leg already in line (no approach);
+  - already on the waypoint (turn only);
+  - REFUSED when the approach leg is 10.5 m.
+- **Random routes** now have 0-0.15 m/rad drift: 300 pass. True final heading over the 151 with
+  align: median 4.5 deg, p95 12.5, max 32.1.
+- **Unit checks** pin the 15 deg cut-off and the approach geometry.
+- **Mutants:** 10 of 10 caught. They covered:
+  - no approach;
+  - approach in front;
+  - skip test inverted;
+  - preflight or run_route not using the approach;
+  - align that never turns;
+  - align cut-off 45 deg (survived the simulator alone: its release carries on ~20-40 deg, so
+    the unit check was added) and 5 deg;
+  - approach 0.5 m.
+- **ROS end-to-end:** 25/25 (new: `plan ... --align-final` shows the approach, and `go a home
+  --align-final` walks it).
+- **The simulator disagrees with the robot on the align.** A pure standing align of 90 deg ends
+  ~22 deg PAST in the sim (its in-place release carries on ~20 deg, from operator stick
+  releases); the robot's two aligns ended SHORT (chest swing-back). That scenario is held to
+  25 deg and the random routes to 35 deg. **The next run measures which is right.**
+
+**C6 (2026-10-23): v3 on the C5 round trip. ABORTED at the approach point by the follower's
+pose-jump stop. The cause is the LOCALIZER, not the follower.**
+`go --from home c1 home --align-final`, bag `data/bags/follow_c_07`, log
+`results/stagec/follow_20261023_115141_68995.*`.
+- **Legs:** c1 0.10 m. Leg 2 walked back past home (operator: "about 0.6 away with the tape on
+  its left", as planned) and stopped 0.29 m from home-approach.
+- **The abort:** leg 3 began its in-place turn (+167 deg). 0.9 s in: `pose jumped 0.30 m / 22.5
+  deg in one update`, then zeros and `stopped`. The operator saw stand -> walk -> stand.
+- **Which estimator jumped:** at 11:52:09.71 the map pose moved 0.257 m / +22.5 deg in 0.1 s.
+  Point-LIO moved 0.008 m / +9.2 deg, leg odometry +8.3 deg. The localizer's correction
+  (`jump 0.254 m`, accepted) did it.
+- **The map pose had DRIFTED before the snap.** The map<-odometry yaw correction (localizer
+  heading minus Point-LIO heading):
+  - -6.9 deg at the start and -5.3..-5.6 deg through leg 1 and the stand at c1;
+  - then on the walk back: -9.0 (18 s), -11.6 (20 s), -16.4 (22 s), -22.7 deg (24.8 s, standing
+    at the approach point, facing -172 deg);
+  - then, during the turn toward the office, -14.4 and **-1.2 deg in one step**.
+- **The localizer was the one that was wrong.**
+  - Over the same stretches, Point-LIO and leg odometry (different IMUs, independent of the map)
+    agree on every heading change to within +-4 deg. So the map pose rotated ~17 deg against
+    both.
+  - ICP's fit got worse during the drift: refine 0.0035 on leg 1, 0.009-0.014 on the way back.
+    It got better after the snap: 0.006 -> 0.0045.
+  - Every ICP correction was ACCEPTED (124/124). The localizer's own gates did not see it; the
+    follower's 15 deg step check did.
+- **The C5 rerun had a smaller version:** a correction of -8.2 deg on the way back, +5.4 deg
+  during the align, -5.7 deg after. So part of C5's "the align moved it ~0.4 m" may be this.
+  Over the align window, the turning centre moved 0.16 m by leg odometry, 0.35 m by Point-LIO
+  and 0.24 m by the map.
+- **When it happens:** the robot faces back toward and past home (headings about -145 to
+  -172 deg), with the office behind it. Not seen facing into the office. Why is not known:
+  map coverage of that direction is a candidate, untested. A quick look at map01 near home
+  was inconclusive (its densest layer there is the ceiling); it needs a proper replay.
+- **Safety:** the stop worked as designed, the first time it fired on the robot.
+
+**C6 cause, from an offline replay (2026-10-23): something new behind home that map01 does not
+contain.**
+- **Method.** Deterministic Point-LIO (`RECORD_CLOUDS=1 run_point_lio_det.sh`) on follow_c_07,
+  follow_c_06 and follow_c_03, then `localizer_offline --local 0,0,0,0`, all under
+  `ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=93`. Outputs: `results/c6drift_*`. Converted bags:
+  `data/bags/follow_c_0{3,6,7}_plio`, ~4.5 GB, a regenerable cache.
+- **Reproduced offline.** The C6 correction went -6.8 -> -19.6 deg on the return, then snapped
+  (0.227 m / 12.5 deg, accepted). Live it was -6.9 -> -22.7, snap 0.254 m. C5 rerun: mild
+  in both. C4: clean in both.
+- **A new straight surface** from map (-1.89, 0.08) to (0.27, -3.02): ~3.8 m long, ~1.5 m from
+  home, floor to ~2.7 m where seen, ~0.5 m in front of the mapped wall behind home.
+  - test_walk_01 (10-14), loc_walk_01 (10-15) and shadow_walk_01 (10-21) see only the mapped
+    wall there; the C5 rerun and C6 (10-23) see the new surface.
+  - Chest-height returns on the line vs 0.1-0.9 m behind it: test_walk_01 568 vs 5268,
+    map01 359 vs 1697, C6 1440 vs 760, C5 rerun 1235 vs 1085.
+  - So it appeared between 10-21 and 10-23 11:16. **What it is: unknown, ask the operator.**
+- **Why the localizer could not see it.** ICP drags the unmapped surface onto the old wall
+  behind it, and that WRONG pose fits the map BETTER.
+  - At 24.3 s: fitness 0.0121 and 93 % inliers, against 0.0216 and 86 % for the leg-1 offset
+    held constant.
+  - So every gate passed: 124/124 live, 140/140 offline.
+  - The error grows with the share of the scan that is on the new surface:
+    - 6-10 % -> 0.10-0.18 m;
+    - 21-36 % -> 0.57-0.61 m;
+    - 40-43 % -> 0.64-0.72 m.
+  - The scan also shrinks to 180-250 points at ~1.1 m as the robot nears the surface.
+- **The snap did not fix it.** Against Point-LIO propagated from the home fix (leg odometry
+  agrees to 0.12 m): heading error about -12 deg before the snap, +8..+10 after, and position
+  error 0.58-0.67 m from 24 s on, almost all of it ACROSS the new surface.
+- **Fixes tested offline, one at a time:**
+  - **No config change fixes C6.** lock_z off, accum_scans 10 or 30, refine threshold 0.008
+    (needs 9 rejections in a row), iterations x4: every one ends C6 at the same wrong offset
+    (0.65-0.70 m).
+  - **The map does.** map01 plus the new surface taken from the OTHER run (C5 into C6, C6 into
+    C5): C6 0.37 m / 4.6 deg max (the rest is ALONG the surface, a one-wall sliding
+    degeneracy, HYPOTHESIS), C5 0.10 m / 1.5 deg, C4 unchanged.
+  - Caveat: the band that selects the surface points was fitted on C6 data. A proxy for a
+    re-map, not a pgo re-map.
+- **Also measured:** `accum_scans: 30` helped C5 (0.52 -> 0.29 m) and C4 (0.15 -> 0.10 m). Revisit
+  it after the map is fixed.
+- **Open design gap (HYPOTHESIS, nothing built).** A confidently wrong match drifts slowly and
+  silently. Two candidate guards in the localizer:
+  - reject corrections that move the map<-odom offset faster than odometry can drift (C6 drift
+    was <= 0.12 m over the run); repeated rejections would then trip the follower's
+    8-rejection stop;
+  - flag views that are too sparse or dominated by one plane.
+- **Scope:** the problem is facing back past home. Routes facing into the office (C1-C4, C7)
+  do not look at the new surface.
+
+**C7 (2026-10-23): v3 approach point into the office, COMPLETED.**
+`go --from home c1 --align-final`, bag `data/bags/follow_c_08`, log
+`results/stagec/follow_20261023_145827_199518.*`.
+- **Legs.** c1-approach 0.14 m off. Then a turn of -78 deg (it arrived facing 70 deg, not along
+  the leg) and a 0.89 m walk in. **c1 0.15 m** (0.14 short, 0.05 right).
+- **No final turn was needed:** it arrived within the 15 deg cut-off. **Final heading 9.2 deg
+  off c1's saved heading**; C1 and C4 (no approach) ended 40-49 deg off.
+- **Clean otherwise.** The map<-odometry correction stayed between -3.5 and -7.6 deg, Point-LIO
+  and leg odometry agreed within 2.4 deg, 0 rejections, no stick input, no loop stall.
+- **No tape check.** The c1 tape is gone; the operator recalls it ended "extremely near where
+  c1 was". Next: a new taped waypoint for a measured check.
+
+**The C6 object, per the operator:** "just a flat piece of banner resting against the glass
+wall ... sticking to the wall like a poster". Removed on 2026-10-23 after C8.
+- That fits the ~0.5 m offset: glass is largely transparent to LiDAR, so map01's "wall" there
+  is likely what stood behind the glass, and the banner made the glass line visible.
+- HYPOTHESIS, consistent with the data; the glass transparency is not measured.
+- **Lesson:** a flat, harmless change to a transparent wall can move the localizer by 0.6 m.
+
+**C8 (2026-10-23): new taped waypoint t1, `go --from home t1 --align-final`, COMPLETED.
+Operator: "it went right on spot at t1, like exact the same as i saved the position".**
+Bag `data/bags/follow_c_09`, log `results/stagec/follow_20261023_151422_212967.*`.
+- **t1:** marked 15:10:08 at (-1.218, 4.312), heading 140.15 deg, z +0.10. It lies toward the
+  far end; leg 1 passed 0.16 m from `seating_guest` (operator: clear).
+- **Leg 1 (4.0 m).** The 95 deg turn stopped 39 deg short (fast turn, rate x 0.7 s lead), and
+  steering finished it. Up to 0.52 m off the line. The approach point was reached 0.27 m off
+  (0.26 right).
+- **Leg 2 (1.15 m).** Because of that offset, it ran ~15 deg off the arrow. One re-turn at
+  0.68 m; it arrived facing -173 deg. The final turn (-47 deg needed) stopped 12 deg short;
+  final heading 148 deg.
+- **t1 by the map: 0.14 m (0.14 short, 0.02 left), heading 7.4 deg off.** By tape: "exact".
+- **Clean.** The map<-odometry correction stayed within +-2 deg. Point-LIO vs leg odometry
+  within 5 deg per segment. 0 rejections, no stick input, no loop stall.
 
 **Recorder: "required topic ... is not published" right after "point cloud publisher
 present" (2026-10-23, fixed).** The preflight retried `ros2 topic list` only when it came back

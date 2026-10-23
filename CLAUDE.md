@@ -98,8 +98,9 @@ ros2 run x2_nav localizer_offline <map.pcd> results/<walk> nav_src/x2_nav/config
 # --- on the robot ---------------------------------------------------------
 ./tools/deploy_nav_robot.sh                   # localizer + maps/map01.pcd -> soc1, build there
 ./tools/live_slam.sh --start --record NAME --localize map01 [--init x,y,z,yaw]
-./tools/follow.sh mark NAME | list | plan --from S A B | shadow A B   # no motion (needs the localizer)
+./tools/follow.sh mark NAME | list | plan --from S A B [--align-final] | shadow A B   # no motion (needs the localizer)
 ./tools/follow.sh go --from S A B [--align-final]   # WALKS: robot ON waypoint S, operator on the controller
+                                              # --align-final: via an approach point 1 m behind B
 ./tools/follow.sh stop                        # SIGINT a running follower from another terminal
 ./tools/test_follower.py && ./tools/test_follower_ros.sh    # before any follower change ships
 ssh soc1
@@ -165,7 +166,8 @@ ros2 topic list --no-daemon                   # --no-daemon is MANDATORY
       5 Hz mode re-check, explicit zeros, then a stop check.
     - **Follower limits, all in code (`follower_core.py`).**
       - Command caps: forward 0..0.2 m/s (never backwards), turn +-0.6 rad/s (in place only;
-        steering while walking <= 0.3), sideways 0, legs <= 10 m, a time limit per leg.
+        steering while walking <= 0.3), sideways 0, legs <= 10 m (the inserted approach leg
+        included), a time limit per leg.
         **The caps bound the command, not the motion:** mc's walking policy ignores in-place
         turns below ~0.5 rad/s and turns at ~0.5-1.0 rad/s above it, and walks at ~0.45-0.55 m/s
         for any forward command 0.12-0.2 (README "Stage C1"). The follower stops if the robot
