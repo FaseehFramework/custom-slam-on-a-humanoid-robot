@@ -19,6 +19,8 @@ The simulated mc follows what was measured (README "How mc arbitrates", "Steerin
     The earlier LINEAR model encoded the very assumption C1 disproved; it is gone.
   - forward command -> motion lag ~0.3 s, first-order speed response
   - angular > 0 = counter-clockwise; chest IMU ~0.13 m ahead of the turning centre
+  - optional turn_drift: an in-place turn moves the turning centre turn_drift m per radian,
+    sideways (C5 rerun: a ~105 deg align moved it ~0.4 m, i.e. ~0.2 m/rad)
   - gait sway on heading (4 deg) and chest (3 cm) while walking; pose 10 Hz, status 1 Hz
 The sim's IMU mounting uses its OWN literal for robot-forward (F_TRUE), not fc.F_BODY.
 
@@ -85,6 +87,7 @@ class Sim:
         self.cfg = dict(start_delay=0.23, ang_sign=1.0, fwd_sign=1.0, tau=0.35, lag=0.3,
                         v_walk=0.45, creep_s=2.7, creep_v=0.05, w_inplace=0.95, inplace_on=0.5,
                         walk_turn_gain=1.1, yaw_lag=0.25, yaw_tau=0.12, v_cap=9.0, stuck=False, never_walk=False, r_chest=fc.BASE_FWD, sway_deg=4.0, sway_m=0.03,
+                        turn_drift=0.0, turn_drift_dir=math.pi / 2,
                         gait_hz=0.9, noise_m=0.005, heading_bias_deg=0.0, latency=0.02, drift=0.0,
                         mc_expiry=1.0, pose_freeze_at=None, status_freeze_at=None, reject_windows=(),
                         jump_at=None, jump_dx=0.5, jump_dy=0.0, jump_deg=0.0, latency_at=None, latency_big=1.5,
@@ -230,6 +233,10 @@ class Sim:
         push = c['drift'] if walking else 0.0
         self.x += self.v * math.cos(self.yaw) * dt - push * math.sin(self.yaw) * dt
         self.y += self.v * math.sin(self.yaw) * dt + push * math.cos(self.yaw) * dt
+        if walking and not self.fwd_active:       # in-place turns are not in place (C5: ~0.4 m per 105 deg)
+            s = c['turn_drift'] * abs(self.w) * dt
+            self.x += s * math.cos(self.yaw + c['turn_drift_dir'])
+            self.y += s * math.sin(self.yaw + c['turn_drift_dir'])
         self.trace.append((t, self.x, self.y, self.yaw, self.v, self.w))
         if t >= self.next_poll and (c['mode_freeze_at'] is None or t < c['mode_freeze_at']):
             self.polled = (t, self.mode_v[0], self.mode_v[1])
@@ -397,12 +404,44 @@ def scenarios():
     S.append(('refuse: operator driving', dict(operator_driving_at_start=True), one, 'REFUSED', 'operator took over', {}, None))
     S.append(('refuse: no localisation', dict(pose_freeze_at=0.0), one, 'REFUSED', 'no localisation pose', {}, None))
     S.append(('refuse: NaN pose', dict(nan_at=0.0), one, 'REFUSED', 'not finite', {}, None))
+    # --align-final: approach point + align cut-off (C5: home approached from the front)
+    c5 = [('c1', 2.3, 1.6, 0.0), ('home', 0.0, 0.0, 0.0)]
+    c5chk = ['names:c1,home-approach,home', 'end<0.30:0,0', 'yaw<15:0']
+    S.append(('C5 round trip + align (approach from the front)', {}, c5, 'COMPLETED', None,
+              dict(align_final=True, start=home_start), c5chk))
+    S.append(('C5 + align, in-place turns drift 0.25 m/rad left', dict(turn_drift=0.25), c5, 'COMPLETED', None,
+              dict(align_final=True, start=home_start), c5chk))
+    S.append(('C5 + align, in-place turns drift 0.25 m/rad right', dict(turn_drift=0.25, turn_drift_dir=-math.pi / 2), c5,
+              'COMPLETED', None, dict(align_final=True, start=home_start), c5chk))
+    S.append(('align: final leg already in line, no approach', {}, [('a', 3.0, 0.3, 0.0)], 'COMPLETED', None,
+              dict(align_final=True), ['names:a', 'yaw<15:0']))
+    # 25, not 15: the sim's in-place release carries ON ~20 deg (operator releases), so a pure
+    # standing align overshoots here. The robot's two aligns (C4, C5 rerun) swung BACK 7-12 deg
+    # instead and ended short. Two samples are too few to re-fit the sim; the next run measures it.
+    S.append(('align: already on the waypoint, turn only', {}, [('here', 0.1, 0.0, math.pi / 2)], 'COMPLETED', None,
+              dict(align_final=True), ['names:here', 'yaw<25:90']))
+    S.append(('refuse: approach leg > 10 m', {}, [('far', 9.5, 0.0, math.pi)], 'REFUSED', 'far-approach is 10.5 m',
+              dict(align_final=True), None))
     return S
 
 
 def check_extra(kind, sim, res):
     if kind is None:
         return []
+    if isinstance(kind, (list, tuple)):
+        return [b for k in kind for b in check_extra(k, sim, res)]
+    if kind.startswith('names:'):               # the legs actually walked, approach points included
+        got = ','.join(a['name'] for a in res['arrivals'])
+        return [] if got == kind[6:] else [f'arrivals {got!r}, want {kind[6:]!r}']
+    if kind.startswith('end<'):                 # sim TRUTH, turning centre vs (x, y)
+        lim, xy = kind[4:].split(':')
+        gx, gy = (float(v) for v in xy.split(','))
+        d = math.hypot(sim.x - gx, sim.y - gy)
+        return [] if d < float(lim) else [f'TRUE end {d:.2f} m from ({gx}, {gy})']
+    if kind.startswith('yaw<'):                 # sim TRUTH, final heading vs the saved one (deg)
+        lim, want = (float(v) for v in kind[4:].split(':'))
+        e = math.degrees(fc.wrap(sim.yaw - math.radians(want)))
+        return [] if abs(e) < lim else [f'TRUE final heading {e:+.1f} deg off the saved heading']
     if kind == 'arrivals<0.35':
         return [f"arrival at {a['name']} {a['err_m']:.2f} m" for a in res['arrivals'] if a['err_m'] > 0.35]
     if kind == 'turned<75':     # in place at ~1 rad/s: detection (25 deg) + filter lag + carry-on
@@ -460,7 +499,7 @@ def shadow_test(verbose):
 
 
 def random_routes(n, verbose):
-    errs, all_err = [], []
+    errs, all_err, align_err = [], [], []
     for k in range(n):
         rng = random.Random(1000 + k)
         x = y = 0.0
@@ -473,8 +512,10 @@ def random_routes(n, verbose):
                   heading_bias_deg=rng.uniform(-5, 5), lag=rng.uniform(0.2, 0.5), tau=rng.uniform(0.25, 0.5),
                   v_walk=rng.uniform(0.40, 0.52), creep_s=rng.uniform(2.0, 3.5), w_inplace=rng.uniform(0.5, 1.2),
                   walk_turn_gain=rng.uniform(0.8, 1.3), yaw_lag=rng.uniform(0.15, 0.35), yaw_tau=rng.uniform(0.08, 0.2),
-                  loc_walk=0.003, r_chest=rng.uniform(0.09, 0.17))
-        res = run(sim, route, align_final=rng.random() < 0.5)
+                  loc_walk=0.003, r_chest=rng.uniform(0.09, 0.17),
+                  turn_drift=rng.uniform(0.0, 0.15), turn_drift_dir=rng.choice([math.pi / 2, -math.pi / 2]))
+        align = rng.random() < 0.5
+        res = run(sim, route, align_final=align)
         bad = invariants(sim, res)
         if res['outcome'] != 'COMPLETED':
             bad.append(f"outcome {res['outcome']}: {res.get('reason')}")
@@ -485,10 +526,17 @@ def random_routes(n, verbose):
         true_end = math.hypot(sim.x - route[-1][1], sim.y - route[-1][2])   # sim truth, not the estimate
         if true_end > 0.45:
             bad.append(f'TRUE end position {true_end:.2f} m from the last waypoint')
+        if align and res['outcome'] == 'COMPLETED':
+            e = abs(math.degrees(fc.wrap(sim.yaw - route[-1][3])))
+            align_err.append(e)
+            # 35 catches a skipped or wrong-way align. Not tighter: at the sim's fastest in-place
+            # rates (1.2 rad/s) its release carries on 30-40 deg; the robot's aligns added 10-16
+            if e > 35:
+                bad.append(f'TRUE final heading {e:.0f} deg off the saved heading')
         if bad:
             errs.append((k, bad, res['logs'][-6:]))
-    all_err.sort()
-    return errs, all_err
+    all_err.sort(); align_err.sort()
+    return errs, all_err, align_err
 
 
 def main():
@@ -523,6 +571,23 @@ def main():
         x += fwd * math.cos(h) * 0.05; y += fwd * math.sin(h) * 0.05; t += 0.05
     assert leg.state == 'ARRIVED' and leg.returns == 0, (leg.state, leg.returns)
     print('ok  estimate past the goal line, facing the goal: walks in, no re-turn loop')
+    # the align cut-off itself (the sim's large release carry-on cannot tell 15 from 45 deg):
+    # keeps turning toward the saved heading until within align_stop_deg, then stops
+    for err_deg, want in ((60.0, 'ALIGN'), (-60.0, 'ALIGN'), (20.0, 'ALIGN'), (-20.0, 'ALIGN'), (14.0, 'ARRIVED'), (-14.0, 'ARRIVED')):
+        leg = fc.Leg(P0, 'g', (0.0, 0.0), (0.1, 0.0), goal_heading=0.0, t0=0.0)
+        assert leg.state == 'ALIGN', leg.state
+        fwd, ang, ev = leg.step(0.05, 0.0, 0.0, math.radians(-err_deg), True)
+        assert leg.state == want, (err_deg, leg.state)
+        assert fwd == 0.0 and (ang == 0.0 if want == 'ARRIVED' else ang == math.copysign(P0.ang_turn, err_deg)), (err_deg, fwd, ang)
+    print(f'ok  align: turns toward the saved heading, stops within {P0.align_stop_deg:.0f} deg')
+    # the approach point: behind the waypoint along its heading; skipped when in line or already there
+    r = fc.with_approach([('w', 3.0, 0.0, math.pi)], (0.0, 0.0), P0, True)
+    assert [n for n, *_ in r] == ['w-approach', 'w'] and abs(r[0][1] - 4.0) < 1e-9 and abs(r[0][2]) < 1e-9, r
+    assert fc.with_approach([('w', 3.0, 0.0, math.pi)], (0.0, 0.0), P0, False) == [('w', 3.0, 0.0, math.pi)]
+    assert len(fc.with_approach([('w', 3.0, 0.0, math.radians(15))], (0.0, 0.0), P0, True)) == 1
+    assert len(fc.with_approach([('w', 3.0, 0.0, math.radians(25))], (0.0, 0.0), P0, True)) == 2
+    assert len(fc.with_approach([('w', 0.1, 0.0, math.pi)], (0.0, 0.0), P0, True)) == 1
+    print('ok  approach point: 1 m behind along the saved heading; skipped in line (< 20 deg) or already there')
     fails = 0
     for expiry in (1.0, None):
         tag_e = '' if expiry else ' [no mc expiry]'
@@ -557,11 +622,14 @@ def main():
         for b in bad:
             print(f'       !! {b}')
     if a.random and not a.k:
-        errs, all_err = random_routes(a.random, a.verbose)
+        errs, all_err, align_err = random_routes(a.random, a.verbose)
         fails += len(errs)
-        n = len(all_err)
+        n, m = len(all_err), len(align_err)
         print(f"{'ok  ' if not errs else 'FAIL'} {a.random} random routes ({n} arrivals): arrival error median "
               f"{all_err[n // 2]:.3f} m, p95 {all_err[int(0.95 * n)]:.3f} m, max {all_err[-1]:.3f} m")
+        if m:
+            print(f"     {m} with align: TRUE final heading error median {align_err[m // 2]:.1f} deg, "
+                  f"p95 {align_err[int(0.95 * m)]:.1f}, max {align_err[-1]:.1f}")
         for k, bad, tail in errs[:10]:
             print(f'       !! route {k}: {bad}')
             for line in tail:

@@ -388,16 +388,23 @@ def cmd_mark(a):
         shutdown(io, rclpy)
 
 
-def print_plan(pose, route):
+def print_plan(pose, route, align_final=False):
+    """route as walked (fc.with_approach). Turns assume the robot arrives facing along each leg."""
     x, y, h = pose
     for i, (n, wx, wy, wh) in enumerate(route):
         b = math.atan2(wy - y, wx - x)
         d = math.hypot(wx - x, wy - y)
         turn = math.degrees(fc.wrap(b - h))
-        print(f'  leg {i + 1}: -> {n:<14} {d:5.2f} m' + (
+        print(f'  leg {i + 1}: -> {n:<20} {d:5.2f} m' + (
             f', turn {abs(turn):3.0f} deg {"left" if turn > 0 else "right"} first' if d >= fc.Params().arrive_trigger_m
             else ', already there'))
-        x, y, h = wx, wy, b
+        x, y, h = wx, wy, (b if d >= fc.Params().arrive_trigger_m else h)
+    if align_final and route and route[-1][3] is not None:
+        turn = math.degrees(fc.wrap(route[-1][3] - h))
+        stop = fc.Params().align_stop_deg
+        print(f'  then align to {math.degrees(route[-1][3]):.0f} deg: ' + (
+            f'turn {abs(turn):3.0f} deg {"left" if turn > 0 else "right"} (stops {stop:.0f} deg short, coasts in)'
+            if abs(turn) >= stop else f'arrives about in line, only a small turn if any (< {stop:.0f} deg is left alone)'))
 
 
 def cmd_plan(a):
@@ -407,12 +414,13 @@ def cmd_plan(a):
     io, rclpy = make_io(with_mc=True, publish=False)
     try:
         P = fc.Params()
-        pre, pose = fc.preflight(io, fc.Gate(P), route, wait_s=P.preflight_wait_s, start=start, P=P)
+        pre, pose = fc.preflight(io, fc.Gate(P), route, wait_s=P.preflight_wait_s, start=start, P=P,
+                                 align_final=a.align_final)
         if bad:
             pre.insert(0, bad)
         if pose:
             print(f'robot (turning centre) at x {pose[0]:.2f} y {pose[1]:.2f} heading {math.degrees(pose[2]):.0f} deg')
-            print_plan(pose, route)
+            print_plan(pose, fc.with_approach(route, pose[:2], P, a.align_final), a.align_final)
         print('preflight: ' + ('OK' if not pre else 'WOULD REFUSE: ' + '; '.join(pre)))
         return 0 if not pre else 3
     finally:
@@ -463,7 +471,8 @@ def cmd_run(a, shadow):
     lock_fd = None
     if not shadow:
         lock_fd = take_motion_lock()           # BEFORE the prompt: nobody else can start meanwhile
-        print(f'GO: from {a.start}, walk {" -> ".join(a.waypoints)}{" and align" if a.align_final else ""} '
+        print(f'GO: from {a.start}, walk {" -> ".join(a.waypoints)}'
+              f'{f" and align (via an approach point {P.approach_m:g} m behind the last one, unless already in line)" if a.align_final else ""} '
               f'.\n  mc walks at ~0.45 m/s (its slowest walk) and turns in place at ~0.5-1.0 rad/s.')
         print('  The operator holds the controller: ANY stick input cancels the run. Clear space, e-stop ready.')
         if not a.confirm:
@@ -541,6 +550,7 @@ def main():
     sub.add_parser('list')
     s = sub.add_parser('plan'); s.add_argument('waypoints', nargs='+')
     s.add_argument('--from', dest='start', help='waypoint the robot stands on (checked)')
+    s.add_argument('--align-final', action='store_true', help='plan as go --align-final (approach leg + align)')
     for name in ('shadow', 'go'):
         s = sub.add_parser(name); s.add_argument('waypoints', nargs='+')
         s.add_argument('--from', dest='start', required=(name == 'go'),

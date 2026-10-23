@@ -11,7 +11,11 @@ The robot walks straight legs: from where it stands to the next waypoint. Per le
          line is rebuilt from where the robot is)
   arrive forward stops at arrive_trigger_m (the robot coasts ~0.2-0.3 m), or on passing
          abeam of the goal inside near_m -> zeros, wait for stand
-  ALIGN  (optional, last waypoint) turn in place toward the waypoint's saved heading
+  ALIGN  (optional, last waypoint) turn in place toward the waypoint's saved heading, the
+         command stopping align_stop_deg short (it coasts the rest). With ALIGN, the route
+         first goes to an APPROACH point approach_m behind the waypoint along that heading, so
+         the last stretch is walked straight in and the align stays small: a big in-place turn
+         moves the robot (C5: ~105 deg moved it ~0.4 m). See with_approach().
 
 Frames and signs (README "Steering facts for the waypoint follower"):
   - map frame is z-up; heading = atan2(y, x) of R_map_body @ F_BODY, projected horizontal
@@ -70,6 +74,12 @@ class Params:
     near_m: float = 0.50         # inside: no steering; passing abeam counts as arrived
     walk_speed_min: float = 0.20     # for the leg time limit only (conservative)
     max_speed: float = 0.80      # m/s over 1 s of poses: faster than mc should ever walk us
+    # ALIGN stops the command this far short. Measured after the align command stopped (heading
+    # as the follower filters it): +16 deg (C4, ~30 deg/s), +10 deg (C5 rerun, ~50 deg/s). No
+    # rate dependence seen, so a fixed cut-off; an overshoot here costs nothing (no re-turn).
+    align_stop_deg: float = 15.0
+    approach_m: float = 1.0          # approach point behind the aligned waypoint (operator: clear at home)
+    approach_skip_deg: float = 20.0  # no approach if the final leg already runs this close to the heading
     heading_window_s: float = 0.6   # circular mean; gait sway is p50 3.4, p95 10 deg
     # localisation gate (loc_walk_01: 10.0 Hz, no gap > 0.1 s; max 7 consecutive ICP
     # rejections, in the height-swing window; accepted jumps max 0.22 m)
@@ -140,6 +150,23 @@ def clamp(v, lo, hi):
 
 class Abort(Exception):
     pass
+
+
+def with_approach(route, from_xy, P, align_final):
+    """The route as it is walked. With align_final, '<name>-approach' (no align) is inserted
+    approach_m behind the last waypoint along its saved heading, unless the final leg already
+    runs within approach_skip_deg of that heading or the robot is already there.
+    route: [(name, x, y, heading_rad or None), ...]; from_xy: where the first leg starts."""
+    route = list(route)
+    if not align_final or not route or route[-1][3] is None:
+        return route
+    name, wx, wy, wh = route[-1]
+    px, py = (route[-2][1], route[-2][2]) if len(route) > 1 else from_xy
+    if (math.hypot(wx - px, wy - py) < P.arrive_trigger_m
+            or abs(wrap(math.atan2(wy - py, wx - px) - wh)) <= math.radians(P.approach_skip_deg)):
+        return route
+    ax, ay = wx - P.approach_m * math.cos(wh), wy - P.approach_m * math.sin(wh)
+    return route[:-1] + [(f'{name}-approach', ax, ay, None), route[-1]]
 
 
 class Leg:
@@ -287,7 +314,7 @@ class Leg:
             return P.fwd_cmd, ang, None
         if self.state == 'ALIGN':
             err = wrap(self.goal_heading - heading)
-            if abs(err) < self._turn_stop(t, heading):
+            if abs(err) < math.radians(P.align_stop_deg):
                 self.state = 'ARRIVED'
                 return 0.0, 0.0, 'aligned'
             ang = self._turn_cmd(err)
@@ -417,10 +444,11 @@ class Gate:
         return md is not None and md[1] == 'LOCOMOTION_DEFAULT' and md[2] == RUNNING
 
 
-def preflight(io, gate, route, shadow=False, wait_s=2.0, start=None, P=None):
+def preflight(io, gate, route, shadow=False, wait_s=2.0, start=None, P=None, align_final=False):
     """(faults, (x, y, heading) or None). Reads only; publishes nothing.
     start: (name, x, y, heading_rad) of the waypoint the operator put the robot on; the
-    localised pose must agree with it, or a wrong-but-confident localisation could steer."""
+    localised pose must agree with it, or a wrong-but-confident localisation could steer.
+    Leg lengths are checked on the route as walked (with_approach)."""
     P = P or gate.P
     t_wait = io.now()
     while io.now() - t_wait < wait_s:          # let subscriptions and the mode poller fill
@@ -441,7 +469,7 @@ def preflight(io, gate, route, shadow=False, wait_s=2.0, start=None, P=None):
                 pre.append(f'robot is not on the start waypoint {n}: localised {d:.2f} m / {dh:.0f} deg away '
                            f'(limits {P.start_tol_m} m / {P.start_tol_deg:.0f} deg) -- wrong spot, or wrong localisation')
         prev = pose[:2]
-        for (name, wx, wy, _) in route:
+        for (name, wx, wy, _) in with_approach(route, pose[:2], P, align_final):
             d = math.hypot(wx - prev[0], wy - prev[1])
             if d > MAX_LEG:
                 pre.append(f'leg to {name} is {d:.1f} m > {MAX_LEG} m')
@@ -492,12 +520,13 @@ def run_route(io, P, route, align_final=False, shadow=False, log=print, row=None
             raise Abort('; '.join(f))
 
     # ---- preflight: nothing is published unless all of this holds -----------------------
-    pre, pose = preflight(io, gate, route, shadow, P.preflight_wait_s, start=start, P=P)
+    pre, pose = preflight(io, gate, route, shadow, P.preflight_wait_s, start=start, P=P, align_final=align_final)
     if pre:
         res.update(outcome='REFUSED', reason='; '.join(pre))
         log('[preflight] REFUSING, nothing was published: ' + res['reason'])
         return res
     x, y, h = pose
+    route = with_approach(route, (x, y), P, align_final)     # the same legs preflight checked
     log(f'[preflight] OK: pose x {x:.2f} y {y:.2f} heading {math.degrees(h):.0f} deg, '
         f'{len(route)} waypoint(s){", SHADOW: nothing will be published" if shadow else ""}')
 

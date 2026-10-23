@@ -234,8 +234,21 @@ def main():
             bad.append('plan published commands')
     report('plan --from home a b', bad, out)
 
+    # home approached from the FRONT (as C5): the approach point is inserted, plan shows it
+    robot.reset(Sim(seed=3))
+    time.sleep(0.5)
+    p = follower(['plan', 'a', 'home', '--from', 'home', '--align-final'], env); out, _ = p.communicate(timeout=60)
+    bad = [] if (p.returncode == 0 and 'home-approach' in out and 'leg 3' in out and 'then align' in out
+                 and 'preflight: OK' in out) else [f'exit {p.returncode} / plan lacks the approach leg or the align']
+    with robot.lock:
+        if robot.pnc:
+            bad.append('plan published commands')
+    report('plan --from home a home --align-final', bad, out)
+
     # ---- go ------------------------------------------------------------------------------
     run_go('go a b --align-final (nominal)', {}, ['a', 'b'], extra=['--align-final'], expect_text='after the stop: stopped')
+    run_go('go a home --align-final (approach point)', {}, ['a', 'home'], extra=['--align-final'],
+           expect_text='ARRIVED at home-approach')
 
     def sig_at(sig, t):
         def f(p):
