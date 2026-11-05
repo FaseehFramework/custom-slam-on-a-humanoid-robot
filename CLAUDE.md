@@ -178,7 +178,8 @@ ros2 topic list --no-daemon                   # --no-daemon is MANDATORY
         program publishing as pnc; the remote's stream silent > 1 s; mode not
         STAND/LOCOMOTION_DEFAULT (RUNNING or TRANSITION) or GetMcAction silent > 1 s; pose
         silent > 0.5 s, > 1 s old or not finite; status not TRACKING or silent > 3 s; 8 ICP
-        rejections in a row; a pose jump > 0.4 m or 15 deg; moving faster than 0.8 m/s; rotating
+        rejections in a row (the localizer's drift guard reports as rejections too); a pose
+        jump > 0.4 m or 15 deg; moving faster than 0.8 m/s; rotating
         25 deg against the turn command, walking 0.3 m away, or no progress for 6 s; > 1 m off the leg's line;
         Ctrl-C, Ctrl-\, SIGTERM or SIGHUP.
       - Refuses to start unless all of that holds with the robot standing and the remote

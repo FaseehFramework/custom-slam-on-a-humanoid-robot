@@ -54,9 +54,9 @@ local_min_inliers: 0.6          # below this the search is rejected and the next
 #  - Clean-run correction changes within 5 s: map-pose shift <= 0.31 m + 0.05/m (loc_walk_01);
 #    Point-LIO vs leg odometry <= 0.27 m + 0.05/m, heading <= 4.7 deg (fast turns excluded).
 #  - A guard rejection reads as an ordinary "last REJECTED" to the follower (stop after 8).
-guard_enable: false             # OFF until the operator approves deploying it (validated offline
+guard_enable: true              # ON since 2026-11-05 (operator approved; validated offline
                                 # 2026-10-23, README "Localizer drift guard"). deploy_nav_robot.sh
-                                # copies this file: true here = guard live on the next deploy.
+                                # copies this file. false = bit-identical to the pre-guard code.
 guard_window: 5                 # ICP attempts (1 Hz) = 5 s
 guard_yaw_smooth: 10            # frames (10 Hz) = 1 s, removes gait sway from rot
 guard_trans_m: 0.45

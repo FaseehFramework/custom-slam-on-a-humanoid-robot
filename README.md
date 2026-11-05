@@ -3540,7 +3540,15 @@ routes, round trips, and the approach + final align.
 - The tape agrees with the map at home (C5, C9) and at t1 (C8).
 - Known weak spot: localisation facing the glass wall behind home.
 
-## Localizer drift guard (2026-10-23): built and validated offline, NOT deployed
+## Localizer drift guard (2026-10-23): built and validated offline; DEPLOYED 2026-11-05
+
+**Deployed 2026-11-05** (operator approved). `guard_enable: true`, `deploy_nav_robot.sh` built
+it on soc1 (1 min 16 s). Verified on soc1:
+- the config `live_slam.sh` passes (`nav_src/x2_nav/config/localizer_x2.yaml`) has the guard on;
+- the new `localizer_live` binary carries the guard strings;
+- `maps/map01.pcd` is unchanged (sha1 e471291933d4), so the waypoints stay valid.
+
+Live validation run: pending (README "Next").
 
 ICP can be confidently wrong (C6: fitness got better on the wrong pose, 124/124 accepted).
 The guard is in `Tracker::step` (`nav_src/x2_nav/src/reloc_core.hpp`), so localizer_offline and
@@ -3594,7 +3602,8 @@ Point-LIO propagated from the home fix, cross-checked with leg odometry):
   (regenerable; all `*_plio` together are 27 GB).
 
 **Next, agreed with the operator, in order:**
-1. **Localizer drift guard** (built and validated offline, above; deploy needs the operator's OK). It rejects corrections that
+1. **Localizer drift guard**: deployed 2026-11-05. Next, a live validation run on the C9 route:
+   it must not stop a good run, and the status line must show `guard ok ... guard total N`. It rejects corrections that
    move the map pose faster than the odometry can drift. It must catch C6 early, not stop C9,
    and be bit-identical when disabled. Results go to the operator before any deploy.
 2. **Corridor.** map01 does not cover it:
