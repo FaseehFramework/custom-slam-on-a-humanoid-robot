@@ -10,7 +10,11 @@
 // Publishes:
 //   /x2/localization/odometry  nav_msgs/Odometry, frame "map": offset * T_odom for EVERY
 //                              odometry message once localised; nothing before
-//   /x2/localization/status    std_msgs/String, human-readable state
+//   /x2/localization/status    std_msgs/String, human-readable state. Tracking lines read
+//                              "TRACKING ..., last OK|REJECTED refine .. jump .. m, queue .., unpaired .."
+//                              and, with guard_enable, then ", guard ok dev ... of ..." or
+//                              ", guard REJECTED dev ... > budget ...", then ", guard total N". A guard
+//                              rejection is an ordinary "last REJECTED" for the follower's count.
 // It NEVER writes /tf and never commands anything: a passive observer like Point-LIO.
 //
 // Start the BINARY directly and stop it with SIGINT to that process (pkill -INT -x
@@ -72,6 +76,10 @@ public:
     if (!log_path_.empty()) { log_.open(log_path_); log_ << std::fixed; }
     RCLCPP_INFO(get_logger(), "map %s (%zu pts), prior x %.2f y %.2f yaw %.1f, %zu seeds, %d startup frames",
                 map_path_.c_str(), map_->size(), init_[0], init_[1], init_[3], seeds_.size(), N_);
+    const GuardParams &g = P_.guard;
+    RCLCPP_INFO(get_logger(), "drift guard %s: window %d attempts, %.2f m + %.3f m/m, %.1f deg + %.2f deg/m + %.3f deg/deg "
+                "(yaw smoothed over %d frames)", g.enable ? "ON" : "OFF", g.window, g.trans_m, g.trans_per_m, g.yaw_deg,
+                g.yaw_per_m_deg, g.yaw_per_deg, g.yaw_smooth);
 
     auto qos_in = rclcpp::QoS(rclcpp::KeepLast(100)).reliable();
     odom_sub_ = create_subscription<Odometry>(odom_topic, qos_in, [this](Odometry::SharedPtr m) { onOdom(m); });
@@ -201,15 +209,34 @@ private:
     if (a.tried) {
       ++tries_;
       oks_ += a.ok;
-      if (log_.is_open())
+      guard_rej_ += a.guard;
+      if (log_.is_open()) {
         log_ << f.odom.header.stamp.sec + f.odom.header.stamp.nanosec * 1e-9 << " " << a.ok << " " << a.rough << " "
-             << a.refine << " " << a.jump_m << " " << a.jump_deg << std::endl;   // flush: survive a hard kill
-      char buf[256];
-      std::snprintf(buf, sizeof buf, "TRACKING frames %zu, ICP %zu/%zu accepted, last %s refine %.4f jump %.3f m, "
-                    "queue %zu, unpaired %zu", frames_, oks_, tries_, a.ok ? "OK" : "REJECTED", a.refine, a.jump_m,
-                    qsize(), unpaired_.load());
+             << a.refine << " " << a.jump_m << " " << a.jump_deg;
+        if (P_.guard.enable)   // same extra columns as localizer_offline's attempts.txt
+          log_ << " " << a.guard << " " << a.g_dev_m << " " << a.g_bud_m << " " << a.g_dev_deg << " " << a.g_bud_deg;
+        log_ << std::endl;   // flush: survive a hard kill
+      }
+      char buf[384];
+      int n = std::snprintf(buf, sizeof buf, "TRACKING frames %zu, ICP %zu/%zu accepted, last %s refine %.4f jump %.3f m, "
+                            "queue %zu, unpaired %zu", frames_, oks_, tries_, a.ok ? "OK" : "REJECTED", a.refine, a.jump_m,
+                            qsize(), unpaired_.load());
+      // Guard fields go AFTER all existing ones; they never contain the word "last", so the
+      // follower's `^TRACKING .* last (OK|REJECTED)` still reads the field above. A guard
+      // rejection reads "last REJECTED ... guard REJECTED dev ... > budget ...".
+      if (P_.guard.enable && n > 0 && size_t(n) < sizeof buf) {
+        if (a.guard)
+          std::snprintf(buf + n, sizeof buf - n, ", guard REJECTED dev %.2f m %.1f deg > budget %.2f m %.1f deg, "
+                        "guard total %zu", a.g_dev_m, a.g_dev_deg, a.g_bud_m, a.g_bud_deg, guard_rej_);
+        else if (a.guard_ran)
+          std::snprintf(buf + n, sizeof buf - n, ", guard ok dev %.2f m %.1f deg of %.2f m %.1f deg, guard total %zu",
+                        a.g_dev_m, a.g_dev_deg, a.g_bud_m, a.g_bud_deg, guard_rej_);
+        else
+          std::snprintf(buf + n, sizeof buf - n, ", guard total %zu", guard_rej_);
+      }
       status(buf);
-      if (tries_ % 10 == 1) RCLCPP_INFO(get_logger(), "%s", buf);   // ~every 10 s, for live_slam.sh --status
+      if (a.guard) RCLCPP_WARN(get_logger(), "%s", buf);
+      else if (tries_ % 10 == 1) RCLCPP_INFO(get_logger(), "%s", buf);   // ~every 10 s, for live_slam.sh --status
     }
   }
   size_t qsize() { std::lock_guard<std::mutex> lk(q_mtx_); return q_.size(); }
@@ -234,7 +261,7 @@ private:
   std::deque<std::shared_ptr<Frame>> q_;
   std::atomic<bool> stop_{false};
   std::thread worker_;
-  size_t frames_ = 0, tries_ = 0, oks_ = 0;
+  size_t frames_ = 0, tries_ = 0, oks_ = 0, guard_rej_ = 0;
 
   rclcpp::Subscription<Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<PointCloud2>::SharedPtr cloud_sub_;

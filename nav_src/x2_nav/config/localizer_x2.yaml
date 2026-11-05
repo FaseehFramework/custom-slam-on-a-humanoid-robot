@@ -1,0 +1,66 @@
+# localizer for the X2, used by localizer_offline. ICP keys copied from
+# FASTLIO2_ROS2-main/localizer/config/localizer.yaml (unchanged); "x2:" keys are ours.
+rough_scan_resolution: 0.25
+rough_map_resolution: 0.25
+rough_max_iteration: 5
+rough_score_thresh: 0.2
+refine_scan_resolution: 0.1     # our scans are already 0.25 m voxels (Point-LIO filter_size_surf)
+refine_map_resolution: 0.1
+refine_max_iteration: 10
+refine_score_thresh: 0.1
+
+every_n_frames: 10              # x2: one ICP attempt per 10 scans = localizer_node's update_hz 1.0
+accum_scans: 1                  # x2: scans accumulated into the ICP input (upstream: 1). 5 and 10
+                                #     measured on test_walk_01: no improvement (max jump 17 -> 20-23 cm)
+
+# x2: global search for the initial T_map<-camera_init (--search)
+search_path_m: 3.0              # accumulate B's scans until it has moved this far
+search_xy_step: 1.0             # seed grid over the map's xy extent
+search_yaw_step_deg: 30.0
+search_inlier_dist: 0.2         # a submap point is an inlier if its nearest map point is closer
+
+# x2: constrain ICP (tracking and search) to x, y, z, yaw. Upstream's 6-DOF ICP settled on a
+# solution tilted 3.7 deg / 14 cm high in the known-shift self-test; both frames are
+# gravity-aligned, so roll/pitch corrections are only ever wrong here.
+yaw_only: true
+lock_z: true                    # x2: with yaw_only, also hold the height offset -> 3-DOF (x, y, yaw).
+                                #     ONE LEVEL FLOOR ONLY. Free z bounced +51 cm on test_walk_01 (absorbing
+                                #     Point-LIO's mid-walk height error) and let marked_loop_02's search
+                                #     prefer an impossible z = +0.52 m solution. Ramps/stairs: set false.
+
+# x2: local search around a rough prior (--local, and localizer_live at startup): the operator
+# puts the robot "about" on the home spot. Uses the first local_frames scans (the stand-still).
+local_frames: 30                # 3 s of scans
+local_radius: 1.0               # m, +- around the prior
+local_xy_step: 0.5
+local_yaw_range_deg: 30.0       # +- around the prior
+local_yaw_step_deg: 10.0
+local_min_inliers: 0.6          # below this the search is rejected and the next window tried
+
+# x2: DRIFT GUARD (reloc_core.hpp, Tracker). An ICP proposal is REJECTED (offset kept, status
+# "last REJECTED ... guard REJECTED ...") unless, against EVERY correction accepted in the last
+# guard_window attempts (at startup: the search result), measured on the current odometry pose:
+#   map-pose shift   <= guard_trans_m + guard_trans_per_m * odometry path since that correction
+#   correction yaw   <= guard_yaw_deg + guard_yaw_per_m_deg * path + guard_yaw_per_deg * rot
+# rot = range of the odometry's world yaw since then, averaged over guard_yaw_smooth frames.
+# Without guard_enable the guard is off and the output is bit-identical to the pre-guard code.
+# Values from offline replays (2026-10-23; C4-C9, test/loc/shadow_walk_01, map01):
+#  - C6 (banner, follow_c_07) gets >= 8 rejections in a row for guard_yaw_deg 3.5..5.5; at 6.0
+#    it does not. C4, C7, C8, C9, test_walk_01, loc_walk_01 get at most single rejections for
+#    3.5..5.5 and a run of 3 (C9) at 3.0. 4.5 is the middle. shadow_walk_01 (operator, fast
+#    turns, real 10-17 deg localizer excursions) gets runs of up to 3 at 4.5.
+#    The other keys barely matter on this data (tested: trans 0.30-0.70, trans_per_m 0-0.1,
+#    yaw_per_m 0-1, yaw_per_deg 0.03-0.075, window 3-7, smooth 1-20). C6 is caught by YAW.
+#  - Clean-run correction changes within 5 s: map-pose shift <= 0.31 m + 0.05/m (loc_walk_01);
+#    Point-LIO vs leg odometry <= 0.27 m + 0.05/m, heading <= 4.7 deg (fast turns excluded).
+#  - A guard rejection reads as an ordinary "last REJECTED" to the follower (stop after 8).
+guard_enable: false             # OFF until the operator approves deploying it (validated offline
+                                # 2026-10-23, README "Localizer drift guard"). deploy_nav_robot.sh
+                                # copies this file: true here = guard live on the next deploy.
+guard_window: 5                 # ICP attempts (1 Hz) = 5 s
+guard_yaw_smooth: 10            # frames (10 Hz) = 1 s, removes gait sway from rot
+guard_trans_m: 0.45
+guard_trans_per_m: 0.05
+guard_yaw_deg: 4.5
+guard_yaw_per_m_deg: 0.5
+guard_yaw_per_deg: 0.05

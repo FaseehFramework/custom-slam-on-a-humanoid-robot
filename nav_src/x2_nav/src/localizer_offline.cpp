@@ -30,6 +30,8 @@
 // Outputs in <out_dir>:
 //   init.txt      initial T_map<-camera_init_B (+ search ranking)
 //   attempts.txt  stamp ok rough_fitness refine_fitness jump_m jump_deg
+//                 [guard_enable only: guard_rejected dev_m bud_m dev_deg bud_deg]; ok = 0 for both
+//                 ICP failures and guard rejections
 //   traj/         bag: /aft_mapped_to_init in the map frame = offset-at-that-moment * odom
 //                 (causal, what the node's TF gives). Reads with tools/eval_loop_closure.py.
 #include <cstdio>
@@ -201,7 +203,7 @@ int main(int argc, char **argv) {
   std::ofstream att(fs::path(out) / "attempts.txt");
   att << std::fixed;
   std::vector<M4D> traj;
-  int tries = 0, oks = 0;
+  int tries = 0, oks = 0, guard_rej = 0, guard_run = 0, guard_run_max = 0;
   double max_jump = 0, max_jump_deg = 0;
   for (size_t i = first; i < frames.size(); ++i) {
     const Frame &f = frames[i];
@@ -213,8 +215,16 @@ int main(int argc, char **argv) {
         max_jump = std::max(max_jump, a.jump_m);
         max_jump_deg = std::max(max_jump_deg, a.jump_deg);
       }
+      if (a.guard) ++guard_rej;
+      guard_run = a.guard ? guard_run + 1 : 0;
+      guard_run_max = std::max(guard_run_max, guard_run);
       att << f.odom.header.stamp.sec + f.odom.header.stamp.nanosec * 1e-9 << " " << a.ok << " " << a.rough << " "
-          << a.refine << " " << a.jump_m << " " << a.jump_deg << "\n";
+          << a.refine << " " << a.jump_m << " " << a.jump_deg;
+      // guard on: 5 more columns (guard rejected 0/1, then the worst reference's deviation and
+      // budget: dev_m bud_m dev_deg bud_deg; zeros when ICP itself failed). Guard off: unchanged.
+      if (P.guard.enable)
+        att << " " << a.guard << " " << a.g_dev_m << " " << a.g_bud_m << " " << a.g_dev_deg << " " << a.g_bud_deg;
+      att << "\n";
     }
     traj.push_back(tr.offset() * f.T_odom);
   }
@@ -246,6 +256,10 @@ int main(int argc, char **argv) {
   const M4D &off = tr.offset();
   std::printf("[loc_offline] ICP attempts %d, accepted %d (%.0f %%), max accepted jump %.3f m / %.2f deg\n",
               tries, oks, tries ? 100.0 * oks / tries : 0.0, max_jump, max_jump_deg);
+  if (P.guard.enable)
+    std::printf("[loc_offline] drift guard ON: %d rejected by the guard, longest run %d (window %d, %.2f m + %.3f/m, "
+                "%.1f deg + %.2f deg/m + %.3f deg/deg)\n", guard_rej, guard_run_max, P.guard.window, P.guard.trans_m,
+                P.guard.trans_per_m, P.guard.yaw_deg, P.guard.yaw_per_m_deg, P.guard.yaw_per_deg);
   std::printf("[loc_offline] final T_map<-camera_init: x %.3f y %.3f z %.3f yaw %.2f deg\n",
               off(0, 3), off(1, 3), off(2, 3), yaw_deg(off));
   return 0;
