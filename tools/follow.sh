@@ -4,7 +4,8 @@
 #
 #   ./tools/follow.sh mark NAME [--force]     save the current pose as a waypoint (no motion)
 #   ./tools/follow.sh list                    saved waypoints
-#   ./tools/follow.sh plan A B C [--from S]   preflight + legs (no motion)
+#   ./tools/follow.sh plan A B C [--from S] [--align-final]   preflight + legs (no motion);
+#                                             --align-final shows the approach leg, as go walks it
 #   ./tools/follow.sh shadow A B C [--from S] operator drives; follower computes, publishes NOTHING
 #   ./tools/follow.sh go --from S A B C [--align-final] [--confirm]   WALKS THE ROBOT (~0.45 m/s)
 #                                             (S = the waypoint the robot is standing on)

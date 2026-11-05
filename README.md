@@ -3519,7 +3519,7 @@ Bag `data/bags/follow_c_09`, log `results/stagec/follow_20261023_151422_212967.*
   | | behind | sideways | heading |
   |---|---|---|---|
   | map (arrow frame) | 0.12 m | 0.15 m left | 7.1 deg clockwise |
-  | operator | right foot 8 cm, left foot 6 cm | not given | 5-10 deg clockwise |
+  | operator | right foot 8 cm, left foot 6 cm | ~15 cm left | 5-10 deg clockwise |
   | C5 (v2, no approach), tape | ~0.30 m | ~0.30 m left | ~15 deg clockwise |
 
 - **The localizer still wobbles facing the glass wall behind home**, banner or not. The
@@ -3528,6 +3528,85 @@ Bag `data/bags/follow_c_09`, log `results/stagec/follow_20261023_151422_212967.*
   -3.4..-8 deg afterwards. 0 rejections.
   - Milder than C6 (no snap over 15 deg), but the same place.
   - HYPOTHESIS: the glass, whose map "wall" is whatever stood behind it.
+  - Operator HYPOTHESIS: sunlight through the glass by time of day (high floor) changes what
+    the LiDAR returns there. Times so far: C5 rerun 11:17 (wobble ~+-7 deg), C6 11:52 (drift
+    17 deg, with the banner), C9 15:33 (wobble 10 deg). Too few to tell; not tested.
+- **Map vs tape agree on all three numbers** (sideways 15 vs 15 cm, behind 12 vs 6-8 cm,
+  heading 7 vs 5-10 deg), as in C5. The follower's own arrival report is trustworthy here.
+
+**Where stage C ends (2026-10-23).** In the office, the follower does single legs, multi-leg
+routes, round trips, and the approach + final align.
+- Every arrival into the office is within 0.22 m by the map.
+- The tape agrees with the map at home (C5, C9) and at t1 (C8).
+- Known weak spot: localisation facing the glass wall behind home.
+
+## Localizer drift guard (2026-10-23): built and validated offline, NOT deployed
+
+ICP can be confidently wrong (C6: fitness got better on the wrong pose, 124/124 accepted).
+The guard is in `Tracker::step` (`nav_src/x2_nav/src/reloc_core.hpp`), so localizer_offline and
+localizer_live run the same code. The live node, fed C6's replay over isolated DDS, gave
+output byte-identical to offline.
+
+**The check.** After ICP succeeds, the proposed correction is compared with EVERY correction
+accepted in the last `guard_window` (5) attempts; at startup the search result is the only
+one. It is measured on the current odometry pose:
+- map-pose shift <= 0.45 m + 0.05 m per m of odometry path since that correction;
+- correction yaw <= 4.5 deg + 0.5 deg/m + 0.05 x odometry rotation (deg) since then.
+
+If either fails, the attempt is REJECTED and the old correction is kept. Comparing against
+several recent references, not just the last, is what catches slow drift: each small step
+passes against its predecessor but not against corrections a few seconds older.
+
+**Reporting.** The live status line still reads `last REJECTED` (the follower counts it, stop
+after 8), followed by `guard REJECTED dev .. > budget .., guard total N`. `attempts.txt` gets 5
+columns at the end, only with the guard on.
+
+**Config.** In `config/localizer_x2.yaml`: `guard_enable` plus the 7 parameters above.
+**`guard_enable: false` until the operator approves deploying it.** `deploy_nav_robot.sh`
+copies this file, so `true` there means the guard is live on the next deploy.
+
+**Results, offline replays of every follower and walk bag** (`results/guard_*`; error vs
+Point-LIO propagated from the home fix, cross-checked with leg odometry):
+
+| run | guard rejections (longest run) | map error max, off -> on |
+|---|---|---|
+| C6 (banner) | 43 (39) | 0.66 -> 0.41 m |
+| C5 rerun | 2 (2) | 0.52 -> 0.24 m |
+| C9 | 2 (1) | 0.39 -> 0.28 m (leg proxy 0.31 -> 0.32 m) |
+| loc_walk_01 | 1 (1) | 0.40 -> 0.37 m |
+| shadow_walk_01 | 11 (3) | 0.48 -> 0.41 m (already has 52 ICP failures in a row without the guard) |
+| C4, C7, C8, test_walk_01 | 0 | identical |
+
+- **Guard off = bit-identical** to the pre-guard code on 7 baselines; re-checked on C6.
+- **C6 with the guard:** first rejection at 21.3 s (error already 0.29 m); 8 in a row at
+  33.3 s (0.41 m). It also REJECTS the 13 deg snap that tripped the follower's pose-jump stop at
+  26.7 s live. So the stop would come later, at 33.3 s instead of 26.7 s, but with the error
+  held at ~0.4 m instead of 0.6+.
+- **Margin is thin.** C6 is stopped for guard_yaw_deg 3.5-5.5, not at 6.0 or more; clean runs
+  get runs of 3+ at 3.0 or less. One failure example.
+- **Risks:**
+  - a slower drift (< ~1 deg/s) or one during turning would pass;
+  - a CORRECT large correction after a real Point-LIO slip is also rejected, and the localizer
+    stays stuck until restarted (the follower then stops after 8; a safe failure);
+  - HYPOTHESIS: the follower's own fast in-place turns could give short rejection runs (seen
+    up to 3 after operator turns).
+- Caches made for this: `data/bags/follow_c_0{3,6,7,8,9}_plio`, `follow_c_10_plio`
+  (regenerable; all `*_plio` together are 27 GB).
+
+**Next, agreed with the operator, in order:**
+1. **Localizer drift guard** (built and validated offline, above; deploy needs the operator's OK). It rejects corrections that
+   move the map pose faster than the odometry can drift. It must catch C6 early, not stop C9,
+   and be bit-identical when disabled. Results go to the operator before any deploy.
+2. **Corridor.** map01 does not cover it:
+   - the mapping walk went only ~2.2 m past the office door (35 s of 267 s);
+   - loc_walk_01 had 7 ICP rejections in a row just past the door (the follower stops at 8).
+   - So: a new mapping walk office -> door -> corridor -> back (operator-driven) -> map02 built
+     and checked offline -> a separate test walk relocalised in the corridor -> deploy map02 and
+     re-mark ALL waypoints (they are tied to map01's sha1) -> a shadow run of the corridor route
+     -> follower runs, the door crossing first, legs <= 10 m.
+   - **To ask the operator first:** the corridor's length and shape; whether the office door
+     has a threshold (an old note mentions a 3-4 cm one causing a balance recovery); whether
+     office WiFi reaches the corridor.
 - No stick input, no loop stall; the two 4 s gaps are the stand-and-measure pauses.
 
 **Recorder: "required topic ... is not published" right after "point cloud publisher
