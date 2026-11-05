@@ -1,0 +1,19 @@
+# pgo for the X2, used by pgo_offline (and by pgo_node if ever run: it needs every key).
+# Copied from FASTLIO2_ROS2-main/pgo/config/pgo.yaml; changes are marked "x2:".
+cloud_topic: /x2/body_cloud          # x2: pgo_node only; pgo_offline reads the bag directly
+odom_topic: /aft_mapped_to_init      # x2: our Point-LIO(+DR) odometry
+map_frame: map
+local_frame: camera_init             # x2: Point-LIO's odometry frame
+
+key_pose_delta_deg: 10
+key_pose_delta_trans: 0.5
+loop_search_radius: 1.0
+loop_time_tresh: 20.0                # x2: was 60. marked_loop_02 returns ~57 s after the
+                                     #     first key pose, so 60 could never close it.
+loop_score_tresh: 0.15
+loop_submap_half_range: 5
+submap_resolution: 0.1
+min_loop_detect_duration: 5.0
+loop_max_angle_deg: 60.0             # x2: only match scans facing within 60 deg (FOV 123 deg). Off (180) let
+                                     #     7 false opposite-direction loops break map_walk_01 (closure 0.10 -> 0.44 m)
+yaw_only_icp: true                   # x2: 4-DOF loop ICP (6-DOF left dz -12 cm on map_walk_01)

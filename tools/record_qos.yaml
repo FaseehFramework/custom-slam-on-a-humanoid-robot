@@ -1,0 +1,14 @@
+# QoS for `ros2 bag record` when RECORD_CLOUDS=1 (tools/run_point_lio_det.sh).
+# The det replay runs ~16x real time; the recorder's default depth (10) can drop ~0.2 MB
+# clouds at that rate. RELIABLE + deep history makes loss show up as backpressure instead.
+# Verify anyway: cloud count must equal pose count.
+/aft_mapped_to_init:
+  reliability: reliable
+  durability: volatile
+  history: keep_last
+  depth: 2000
+/cloud_registered:
+  reliability: reliable
+  durability: volatile
+  history: keep_last
+  depth: 2000

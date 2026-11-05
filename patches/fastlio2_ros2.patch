@@ -1,0 +1,327 @@
+diff -ruN a/localizer/src/localizers/icp_localizer.cpp b/localizer/src/localizers/icp_localizer.cpp
+--- a/localizer/src/localizers/icp_localizer.cpp	2026-10-14 13:08:14.620510140 +0400
++++ b/localizer/src/localizers/icp_localizer.cpp	2026-10-14 18:07:40.452632927 +0400
+@@ -2,6 +2,12 @@
+ 
+ ICPLocalizer::ICPLocalizer(const ICPConfig &config) : m_config(config)
+ {
++    if (m_config.yaw_only)  // x2
++    {
++        auto est = std::make_shared<TransformationEstimationYawXYZ<PointType>>(m_config.lock_z);
++        m_rough_icp.setTransformationEstimation(est);
++        m_refine_icp.setTransformationEstimation(est);
++    }
+     m_refine_inp.reset(new CloudType);
+     m_refine_tgt.reset(new CloudType);
+     m_rough_inp.reset(new CloudType);
+@@ -68,18 +74,21 @@
+ bool ICPLocalizer::align(M4F &guess)
+ {
+     CloudType::Ptr aligned_cloud(new CloudType);
++    m_last_rough = m_last_refine = -1.0;  // x2
+     if (m_refine_tgt->size() == 0 || m_rough_tgt->size() == 0)
+         return false;
+     m_rough_icp.setMaximumIterations(m_config.rough_max_iteration);
+     m_rough_icp.setInputSource(m_rough_inp);
+     m_rough_icp.setInputTarget(m_rough_tgt);
+     m_rough_icp.align(*aligned_cloud, guess);
++    m_last_rough = m_rough_icp.getFitnessScore();  // x2
+     if (!m_rough_icp.hasConverged() || m_rough_icp.getFitnessScore() > m_config.rough_score_thresh)
+         return false;
+     m_refine_icp.setMaximumIterations(m_config.refine_max_iteration);
+     m_refine_icp.setInputSource(m_refine_inp);
+     m_refine_icp.setInputTarget(m_refine_tgt);
+     m_refine_icp.align(*aligned_cloud, m_rough_icp.getFinalTransformation());
++    m_last_refine = m_refine_icp.getFitnessScore();  // x2
+     if (!m_refine_icp.hasConverged() || m_refine_icp.getFitnessScore() > m_config.refine_score_thresh)
+         return false;
+     guess = m_refine_icp.getFinalTransformation();
+diff -ruN a/localizer/src/localizers/icp_localizer.h b/localizer/src/localizers/icp_localizer.h
+--- a/localizer/src/localizers/icp_localizer.h	2026-10-14 13:08:14.620510140 +0400
++++ b/localizer/src/localizers/icp_localizer.h	2026-10-14 18:07:40.451632904 +0400
+@@ -4,6 +4,7 @@
+ #include <pcl/io/pcd_io.h>
+ #include <pcl/registration/icp.h>
+ #include <pcl/filters/voxel_grid.h>
++#include "yaw_estimation.h"  // x2
+ 
+ struct ICPConfig
+ {
+@@ -16,6 +17,9 @@
+     double rough_map_resolution = 0.25;
+     double rough_score_thresh = 0.2;
+     int rough_max_iteration = 5;
++
++    bool yaw_only = false;  // x2: constrain ICP to x, y, z, yaw (gravity-aligned frames)
++    bool lock_z = false;    // x2: with yaw_only, also hold z (one level floor)
+ };
+ 
+ class ICPLocalizer
+@@ -31,6 +35,9 @@
+     ICPConfig &config() { return m_config; }
+     CloudType::Ptr roughMap() { return m_rough_tgt; }
+     CloudType::Ptr refineMap() { return m_refine_tgt; }
++    // x2: observability -- fitness of the last align() stages (-1 = stage not reached)
++    double lastRoughScore() const { return m_last_rough; }
++    double lastRefineScore() const { return m_last_refine; }
+ 
+ 
+ private:
+@@ -43,4 +50,5 @@
+     CloudType::Ptr m_refine_tgt;
+     CloudType::Ptr m_rough_tgt;
+     std::string m_pcd_path;
++    double m_last_rough = -1.0, m_last_refine = -1.0;  // x2
+ };
+\ No newline at end of file
+diff -ruN a/localizer/src/localizers/yaw_estimation.h b/localizer/src/localizers/yaw_estimation.h
+--- a/localizer/src/localizers/yaw_estimation.h	1970-01-01 04:00:00.000000000 +0400
++++ b/localizer/src/localizers/yaw_estimation.h	2026-10-14 18:08:24.668647296 +0400
+@@ -0,0 +1,80 @@
++#pragma once
++// x2: 4-DOF (x, y, z, yaw about the TARGET's z axis) point-to-point estimation for PCL ICP.
++//
++// Upstream ICP solves all 6 DOF from one sparse forward-facing scan. On the X2 it converged
++// to a solution tilted 2.5-3.7 deg and 14 cm high that still passed the fitness gates
++// (known-shift self-test, 2026-10-14). Both the map frame and Point-LIO's camera_init are
++// gravity-aligned (gravity_align: true; odometry tilt drift < 1 deg), so the map<-odom
++// correction only needs x, y, z and yaw. Closed form: center both sets, then
++//   yaw = atan2(sum(xs*yt - ys*xt), sum(xs*xt + ys*yt)),  t = c_tgt - Rz(yaw) * c_src.
++#include <cmath>
++#include <pcl/correspondence.h>
++#include <pcl/registration/transformation_estimation.h>
++
++template <typename PointT>
++class TransformationEstimationYawXYZ : public pcl::registration::TransformationEstimation<PointT, PointT, float>
++{
++public:
++    using Matrix4 = typename pcl::registration::TransformationEstimation<PointT, PointT, float>::Matrix4;
++
++    // lock_z: also hold the vertical translation (3-DOF x, y, yaw). For one level floor: the
++    // free z soaked up Point-LIO's mid-walk height error and bounced up to 51 cm
++    // (test_walk_01), and admitted a +0.52 m "solution" on marked_loop_02.
++    explicit TransformationEstimationYawXYZ(bool lock_z = false) : m_lock_z(lock_z) {}
++
++    void estimateRigidTransformation(const pcl::PointCloud<PointT> &src, const pcl::PointCloud<PointT> &tgt,
++                                     Matrix4 &T) const override
++    {
++        solve(src.size(), [&](size_t i) -> const PointT & { return src[i]; },
++              [&](size_t i) -> const PointT & { return tgt[i]; }, T);
++    }
++    void estimateRigidTransformation(const pcl::PointCloud<PointT> &src, const pcl::Indices &is,
++                                     const pcl::PointCloud<PointT> &tgt, Matrix4 &T) const override
++    {   // PCL convention: src[is[i]] pairs with tgt[i]
++        solve(is.size(), [&](size_t i) -> const PointT & { return src[is[i]]; },
++              [&](size_t i) -> const PointT & { return tgt[i]; }, T);
++    }
++    void estimateRigidTransformation(const pcl::PointCloud<PointT> &src, const pcl::Indices &is,
++                                     const pcl::PointCloud<PointT> &tgt, const pcl::Indices &it,
++                                     Matrix4 &T) const override
++    {
++        solve(is.size(), [&](size_t i) -> const PointT & { return src[is[i]]; },
++              [&](size_t i) -> const PointT & { return tgt[it[i]]; }, T);
++    }
++    void estimateRigidTransformation(const pcl::PointCloud<PointT> &src, const pcl::PointCloud<PointT> &tgt,
++                                     const pcl::Correspondences &c, Matrix4 &T) const override
++    {
++        solve(c.size(), [&](size_t i) -> const PointT & { return src[c[i].index_query]; },
++              [&](size_t i) -> const PointT & { return tgt[c[i].index_match]; }, T);
++    }
++
++private:
++    template <typename FS, typename FT>
++    void solve(size_t n, FS s, FT t, Matrix4 &T) const
++    {
++        T.setIdentity();
++        if (n == 0)
++            return;
++        double csx = 0, csy = 0, csz = 0, ctx = 0, cty = 0, ctz = 0;
++        for (size_t i = 0; i < n; ++i)
++        {
++            csx += s(i).x; csy += s(i).y; csz += s(i).z;
++            ctx += t(i).x; cty += t(i).y; ctz += t(i).z;
++        }
++        csx /= n; csy /= n; csz /= n; ctx /= n; cty /= n; ctz /= n;
++        double a = 0, b = 0;
++        for (size_t i = 0; i < n; ++i)
++        {
++            double xs = s(i).x - csx, ys = s(i).y - csy, xt = t(i).x - ctx, yt = t(i).y - cty;
++            a += xs * xt + ys * yt;
++            b += xs * yt - ys * xt;
++        }
++        double th = std::atan2(b, a), c = std::cos(th), sn = std::sin(th);
++        T(0, 0) = c;  T(0, 1) = -sn;
++        T(1, 0) = sn; T(1, 1) = c;
++        T(0, 3) = ctx - (c * csx - sn * csy);
++        T(1, 3) = cty - (sn * csx + c * csy);
++        T(2, 3) = m_lock_z ? 0.0 : ctz - csz;
++    }
++    bool m_lock_z;
++};
+diff -ruN a/pgo/src/pgo_node.cpp b/pgo/src/pgo_node.cpp
+--- a/pgo/src/pgo_node.cpp	2026-10-14 13:08:14.616510105 +0400
++++ b/pgo/src/pgo_node.cpp	2026-10-14 14:56:08.592485792 +0400
+@@ -33,7 +33,7 @@
+ {
+     std::mutex message_mutex;
+     std::queue<CloudWithPose> cloud_buffer;
+-    double last_message_time;
++    double last_message_time = 0.0;  // x2: was uninitialised
+ };
+ 
+ class PGONode : public rclcpp::Node
+@@ -81,6 +81,8 @@
+         m_pgo_config.loop_submap_half_range = config["loop_submap_half_range"].as<int>();
+         m_pgo_config.submap_resolution = config["submap_resolution"].as<double>();
+         m_pgo_config.min_loop_detect_duration = config["min_loop_detect_duration"].as<double>();
++        if (config["loop_max_angle_deg"]) m_pgo_config.loop_max_angle_deg = config["loop_max_angle_deg"].as<double>();  // x2
++        if (config["yaw_only_icp"]) m_pgo_config.yaw_only_icp = config["yaw_only_icp"].as<bool>();                     // x2
+     }
+     void syncCB(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &cloud_msg, const nav_msgs::msg::Odometry::ConstSharedPtr &odom_msg)
+     {
+diff -ruN a/pgo/src/pgos/simple_pgo.cpp b/pgo/src/pgos/simple_pgo.cpp
+--- a/pgo/src/pgos/simple_pgo.cpp	2026-10-14 13:08:14.616510105 +0400
++++ b/pgo/src/pgos/simple_pgo.cpp	2026-10-14 14:56:08.591485755 +0400
+@@ -16,6 +16,8 @@
+     m_icp.setTransformationEpsilon(1e-6);
+     m_icp.setEuclideanFitnessEpsilon(1e-6);
+     m_icp.setRANSACIterations(0);
++    if (m_config.yaw_only_icp)  // x2
++        m_icp.setTransformationEstimation(std::make_shared<TransformationEstimationYawXYZ<PointType>>());
+ }
+ 
+ bool SimplePGO::isKeyPose(const PoseWithTime &pose)
+@@ -51,7 +53,7 @@
+         const KeyPoseWithCloud &last_item = m_key_poses.back();
+         M3D r_between = last_item.r_local.transpose() * cloud_with_pose.pose.r;
+         V3D t_between = last_item.r_local.transpose() * (cloud_with_pose.pose.t - last_item.t_local);
+-        gtsam::noiseModel::Diagonal::shared_ptr noise = gtsam::noiseModel::Diagonal::Variances((gtsam::Vector(6) << 1e-6, 1e-6, 1e-6, 1e-4, 1e-4, 1e-6).finished());
++        gtsam::noiseModel::Diagonal::shared_ptr noise = gtsam::noiseModel::Diagonal::Variances((gtsam::Vector(6) << 1e-6, 1e-6, 1e-6, 1e-4, 1e-4, 1e-4).finished() /* x2: isotropic translation (body z is not up on the X2) */);
+         m_graph.add(gtsam::BetweenFactor<gtsam::Pose3>(idx - 1, idx, gtsam::Pose3(gtsam::Rot3(r_between), gtsam::Point3(t_between)), noise));
+     }
+     KeyPoseWithCloud item;
+@@ -133,7 +135,9 @@
+     for (size_t i = 0; i < ids.size(); i++)
+     {
+         int idx = ids[i];
+-        if (std::abs(last_item.time - m_key_poses[idx].time) > m_config.loop_time_tresh)
++        if (std::abs(last_item.time - m_key_poses[idx].time) > m_config.loop_time_tresh &&
++            Eigen::Quaterniond(m_key_poses[idx].r_global).angularDistance(Eigen::Quaterniond(last_item.r_global)) * 180.0 / M_PI <
++                m_config.loop_max_angle_deg)  // x2: heading gate
+         {
+             loop_idx = idx;
+             break;
+diff -ruN a/pgo/src/pgos/simple_pgo.h b/pgo/src/pgos/simple_pgo.h
+--- a/pgo/src/pgos/simple_pgo.h	2026-10-14 13:08:14.616510105 +0400
++++ b/pgo/src/pgos/simple_pgo.h	2026-10-14 14:56:08.590485718 +0400
+@@ -11,6 +11,7 @@
+ #include <gtsam/slam/PriorFactor.h>
+ #include <gtsam/slam/BetweenFactor.h>
+ #include <gtsam/nonlinear/NonlinearFactorGraph.h>
++#include "yaw_estimation.h"  // x2
+ 
+ struct KeyPoseWithCloud
+ {
+@@ -40,6 +41,10 @@
+     int loop_submap_half_range = 5;
+     double submap_resolution = 0.1;
+     double min_loop_detect_duration = 10.0;
++    // x2: forward-only LiDAR (123 deg FOV). Scans facing more than this apart share too
++    // little of the scene to match; on map_walk_01 all 7 such loops were false.
++    double loop_max_angle_deg = 180.0;   // 180 = upstream behaviour (no gate)
++    bool yaw_only_icp = false;           // x2: 4-DOF loop ICP (gravity-aligned frames)
+ };
+ 
+ class SimplePGO
+@@ -52,6 +57,7 @@
+     bool addKeyPose(const CloudWithPose &cloud_with_pose);
+ 
+     bool hasLoop(){return m_cache_pairs.size() > 0;}
++    const std::vector<LoopPair> &cachePairs() const { return m_cache_pairs; }  // x2: loop logging
+ 
+     void searchForLoopPairs();
+ 
+diff -ruN a/pgo/src/pgos/yaw_estimation.h b/pgo/src/pgos/yaw_estimation.h
+--- a/pgo/src/pgos/yaw_estimation.h	1970-01-01 04:00:00.000000000 +0400
++++ b/pgo/src/pgos/yaw_estimation.h	2026-10-14 18:08:24.673647409 +0400
+@@ -0,0 +1,80 @@
++#pragma once
++// x2: 4-DOF (x, y, z, yaw about the TARGET's z axis) point-to-point estimation for PCL ICP.
++//
++// Upstream ICP solves all 6 DOF from one sparse forward-facing scan. On the X2 it converged
++// to a solution tilted 2.5-3.7 deg and 14 cm high that still passed the fitness gates
++// (known-shift self-test, 2026-10-14). Both the map frame and Point-LIO's camera_init are
++// gravity-aligned (gravity_align: true; odometry tilt drift < 1 deg), so the map<-odom
++// correction only needs x, y, z and yaw. Closed form: center both sets, then
++//   yaw = atan2(sum(xs*yt - ys*xt), sum(xs*xt + ys*yt)),  t = c_tgt - Rz(yaw) * c_src.
++#include <cmath>
++#include <pcl/correspondence.h>
++#include <pcl/registration/transformation_estimation.h>
++
++template <typename PointT>
++class TransformationEstimationYawXYZ : public pcl::registration::TransformationEstimation<PointT, PointT, float>
++{
++public:
++    using Matrix4 = typename pcl::registration::TransformationEstimation<PointT, PointT, float>::Matrix4;
++
++    // lock_z: also hold the vertical translation (3-DOF x, y, yaw). For one level floor: the
++    // free z soaked up Point-LIO's mid-walk height error and bounced up to 51 cm
++    // (test_walk_01), and admitted a +0.52 m "solution" on marked_loop_02.
++    explicit TransformationEstimationYawXYZ(bool lock_z = false) : m_lock_z(lock_z) {}
++
++    void estimateRigidTransformation(const pcl::PointCloud<PointT> &src, const pcl::PointCloud<PointT> &tgt,
++                                     Matrix4 &T) const override
++    {
++        solve(src.size(), [&](size_t i) -> const PointT & { return src[i]; },
++              [&](size_t i) -> const PointT & { return tgt[i]; }, T);
++    }
++    void estimateRigidTransformation(const pcl::PointCloud<PointT> &src, const pcl::Indices &is,
++                                     const pcl::PointCloud<PointT> &tgt, Matrix4 &T) const override
++    {   // PCL convention: src[is[i]] pairs with tgt[i]
++        solve(is.size(), [&](size_t i) -> const PointT & { return src[is[i]]; },
++              [&](size_t i) -> const PointT & { return tgt[i]; }, T);
++    }
++    void estimateRigidTransformation(const pcl::PointCloud<PointT> &src, const pcl::Indices &is,
++                                     const pcl::PointCloud<PointT> &tgt, const pcl::Indices &it,
++                                     Matrix4 &T) const override
++    {
++        solve(is.size(), [&](size_t i) -> const PointT & { return src[is[i]]; },
++              [&](size_t i) -> const PointT & { return tgt[it[i]]; }, T);
++    }
++    void estimateRigidTransformation(const pcl::PointCloud<PointT> &src, const pcl::PointCloud<PointT> &tgt,
++                                     const pcl::Correspondences &c, Matrix4 &T) const override
++    {
++        solve(c.size(), [&](size_t i) -> const PointT & { return src[c[i].index_query]; },
++              [&](size_t i) -> const PointT & { return tgt[c[i].index_match]; }, T);
++    }
++
++private:
++    template <typename FS, typename FT>
++    void solve(size_t n, FS s, FT t, Matrix4 &T) const
++    {
++        T.setIdentity();
++        if (n == 0)
++            return;
++        double csx = 0, csy = 0, csz = 0, ctx = 0, cty = 0, ctz = 0;
++        for (size_t i = 0; i < n; ++i)
++        {
++            csx += s(i).x; csy += s(i).y; csz += s(i).z;
++            ctx += t(i).x; cty += t(i).y; ctz += t(i).z;
++        }
++        csx /= n; csy /= n; csz /= n; ctx /= n; cty /= n; ctz /= n;
++        double a = 0, b = 0;
++        for (size_t i = 0; i < n; ++i)
++        {
++            double xs = s(i).x - csx, ys = s(i).y - csy, xt = t(i).x - ctx, yt = t(i).y - cty;
++            a += xs * xt + ys * yt;
++            b += xs * yt - ys * xt;
++        }
++        double th = std::atan2(b, a), c = std::cos(th), sn = std::sin(th);
++        T(0, 0) = c;  T(0, 1) = -sn;
++        T(1, 0) = sn; T(1, 1) = c;
++        T(0, 3) = ctx - (c * csx - sn * csy);
++        T(1, 3) = cty - (sn * csx + c * csy);
++        T(2, 3) = m_lock_z ? 0.0 : ctz - csz;
++    }
++    bool m_lock_z;
++};

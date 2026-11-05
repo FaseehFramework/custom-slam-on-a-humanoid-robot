@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>x2_cloud_adapter</name>
+  <version>0.1.0</version>
+  <description>
+    Converts the AgiBot X2 Ultra RoboSense E1R PointCloud2 into the Velodyne-style
+    layout expected by the FAST-LIO / Point-LIO family.
+
+    Vendor layout : x,y,z(f32) intensity(f32@16) ring(u16@20) timestamp(f64@24), step 32
+    Velodyne layout: x,y,z(f32) intensity(f32@16) time(f32@20)  ring(u16@24),    step 32
+
+    i.e. the `time` and `ring` fields are swapped, and the per-point timestamp is
+    float64 NANOSECONDS relative to scan start, which must become float32 seconds.
+  </description>
+  <maintainer email="faseeh@mangobot.com">faseeh</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>tf2_ros</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>
